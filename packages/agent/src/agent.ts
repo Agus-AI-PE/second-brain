@@ -1,6 +1,7 @@
 import { Agent } from '@anvia/core'
-import type { CompletionModel, MemoryStore as AnviaMemoryStore } from '@anvia/core'
+import type { CompletionModel, MemoryStore as AnviaMemoryStore, Message } from '@anvia/core'
 import { createSummaryMemoryCompactor } from '@anvia/core/memory'
+import type { MemoryCompactor } from '@anvia/core/memory'
 import type { McpServer } from '@anvia/core/mcp'
 import type { AgentObservabilityOptions } from '@anvia/core/observability'
 import { createSaveMemoryTool } from './tools/save-memory.js'
@@ -51,6 +52,43 @@ export type CreateAgentOptions = ToolDeps & {
 
 /** Summarize history once context projects beyond ~12k tokens. */
 const DEFAULT_COMPACTION_TOKENS = 12_000
+const RETRY_POLICY = { maxAttempts: 3, initialDelayMs: 500, maxDelayMs: 2000 } as const
+
+/** Deterministic fallback when the summary LLM fails/returns empty so a user session never deadlocks. */
+function fallbackSummary(messages: readonly Message[]): string {
+  const lines = messages
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => {
+      const text = typeof m.content === 'string'
+        ? m.content
+        : m.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join(' ')
+      const clean = text.replace(/\s+/g, ' ').trim()
+      return clean ? `${m.role}: ${clean.slice(0, 160)}` : ''
+    })
+    .filter(Boolean)
+    .slice(-8)
+  return lines.length > 0
+    ? `Ringkasan otomatis (fallback):\n${lines.join('\n')}`
+    : 'Previous conversation compacted after summarizer failed.'
+}
+
+function createResilientCompactor(model: CompletionModel): MemoryCompactor {
+  const base = createSummaryMemoryCompactor({
+    model,
+    maxTokens: 2048,
+    temperature: 0,
+    providerOptions: { reasoning_effort: 'low' },
+    retries: RETRY_POLICY
+  })
+  return async (input) => {
+    try {
+      return await base(input)
+    } catch (err) {
+      console.warn(`[agent] memory compaction failed, using fallback summary: ${err instanceof Error ? err.message : err}`)
+      return { summary: fallbackSummary(input.messages) }
+    }
+  }
+}
 
 export function createMemoryAgent(options: CreateAgentOptions): Agent {
   const { store, embed, model, memory, scheduleReminder, trustedChatId, attachment, judgeModel, mcpServers, observability } = options
@@ -61,7 +99,7 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
     ? {
         trigger: { afterTokens: compactionConfig.afterTokens ?? DEFAULT_COMPACTION_TOKENS },
         retention: { recentTurns: compactionConfig.recentTurns ?? 2 },
-        compactor: createSummaryMemoryCompactor({ model, maxTokens: 600, temperature: 0 }),
+        compactor: createResilientCompactor(model),
         conflictRetries: { maxAttempts: 3 }
       }
     : undefined
@@ -70,12 +108,13 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
     model,
     instructions: BASE_INSTRUCTIONS,
     temperature: 0.2,
-    maxTokens: 800,
+    maxTokens: 2048,
+    providerOptions: { reasoning_effort: 'low' },
     maxTurns: 6,
     // Retry transient model-call failures (408/429, ECONNRESET, UND_ERR_*,
     // provider hiccups — see docs/bugs/0001). Without this the first message
     // after a cold start often fails and the user sees an error reply.
-    retries: { maxAttempts: 3, initialDelayMs: 500, maxDelayMs: 2000 },
+    retries: RETRY_POLICY,
     guardrails: createMemoryGuardrailPolicy(judgeModel),
     ...(memory ? { memory: { store: memory, ...(compaction ? { compaction } : {}) } } : {}),
     ...(observability ? { observability } : {}),
@@ -140,7 +179,7 @@ export async function runAgent(
 /** Extra delay before runAgent's single transient retry. */
 const RETRY_DELAY_MS = 1000
 
-const TRANSIENT_ERROR = /fetch failed|econnreset|econnrefused|etimedout|und_err|cloudflare|challenge|rate.?limit|status 429|status 50[234]|service unavailable|bad gateway|timeout|timed out/i
+const TRANSIENT_ERROR = /fetch failed|econnreset|econnrefused|etimedout|und_err|cloudflare|challenge|rate.?limit|status 429|status 50[234]|service unavailable|bad gateway|timeout|timed out|empty reply/i
 
 function looksTransient(message: string): boolean {
   return TRANSIENT_ERROR.test(message)
@@ -158,6 +197,9 @@ async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Prom
         return { ok: false, kind: 'blocked', message: response.message ?? 'Permintaan diblokir oleh guardrail keamanan.' }
       }
       return { ok: false, kind: 'error', message: `Agent outcome: ${response.type}` }
+    }
+    if (!response.text.trim()) {
+      return { ok: false, kind: 'error', message: 'Model returned empty reply' }
     }
     return { ok: true, reply: response.text }
   } catch (err) {

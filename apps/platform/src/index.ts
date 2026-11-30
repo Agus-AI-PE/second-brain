@@ -183,7 +183,9 @@ function stripMarkdown(text: string): string {
 }
 
 async function reply(address: ChannelAddress, message: ChannelMessage): Promise<void> {
-  const parts = channel.splitMessage({ ...message, text: message.text ? stripMarkdown(message.text) : message.text })
+  const cleaned = message.text ? stripMarkdown(message.text).trim() : ''
+  const text = cleaned || '⏳ Belum berhasil memproses pesanmu sekarang. Coba kirim ulang sebentar lagi ya.'
+  const parts = channel.splitMessage({ ...message, text })
   for (const part of parts) {
     await channel.send(address, part)
   }

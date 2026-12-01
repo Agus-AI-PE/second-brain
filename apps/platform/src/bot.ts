@@ -31,3 +31,32 @@ export function senderId(event: ChannelEvent<TelegramUpdate>): string | null {
   if (!('sender' in event)) return null
   return event.sender.id
 }
+
+const TRANSIENT_SEND_ERROR = /request failed|HTTP 5\d\d|fetch failed|econnreset|etimedout|timeout|timed out/i
+
+function isTransientSendError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'errorCode' in err && typeof err.errorCode === 'number') {
+    return err.errorCode >= 500
+  }
+  return err instanceof Error && TRANSIENT_SEND_ERROR.test(err.message)
+}
+
+const SEND_RETRY_DELAYS_MS = [500, 1500] as const
+
+/** Retry transient Telegram send failures (network drop / 5xx) without retrying 4xx (e.g. 400/403). */
+export async function sendWithRetry(
+  send: () => Promise<unknown>,
+  delaysMs: readonly number[] = SEND_RETRY_DELAYS_MS
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await send()
+      return
+    } catch (err) {
+      if (attempt >= delaysMs.length || !isTransientSendError(err)) throw err
+      const delay = delaysMs[attempt]!
+      console.warn(`[bot] sendMessage retry ${attempt + 1}/${delaysMs.length} in ${delay}ms: ${err instanceof Error ? err.message : err}`)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}

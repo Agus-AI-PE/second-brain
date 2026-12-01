@@ -14,7 +14,7 @@ import type { ChannelAddress, ChannelEvent, ChannelMessage } from '@anvia/channe
 import type { TelegramUpdate } from '@anvia/telegram'
 import { PrismaMemoryStore } from './memory-store.js'
 import { embedText } from './embed.js'
-import { createBot, imageDocumentMime } from './bot.js'
+import { createBot, imageDocumentMime, sendWithRetry } from './bot.js'
 import { PrismaAccessStore } from './access-store.js'
 import { handleTelegramCallback, handleTelegramText } from './handler.js'
 import { createMcpClient, mcpServerCommand } from './mcp.js'
@@ -198,7 +198,7 @@ async function reply(address: ChannelAddress, message: ChannelMessage): Promise<
   const text = cleaned || '⏳ Belum berhasil memproses pesanmu sekarang. Coba kirim ulang sebentar lagi ya.'
   const parts = channel.splitMessage({ ...message, text })
   for (const part of parts) {
-    await channel.send(address, part)
+    await sendWithRetry(() => channel.send(address, part))
   }
 }
 

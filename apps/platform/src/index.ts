@@ -4,7 +4,7 @@ import { Redis } from 'ioredis'
 import { MistralClient } from '@anvia/mistral'
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { createMemoryAgent, runAgent, createCompletionModel, ConversationMemoryStore, reminderQueue } from '@second-brain/agent'
+import { createMemoryAgent, runAgent, createCompletionModel, createFallbackCompletionModel, ConversationMemoryStore, reminderQueue } from '@second-brain/agent'
 import type { Agent } from '@anvia/core'
 import { generateCompletion } from '@anvia/core'
 import type { McpServer } from '@anvia/core/mcp'
@@ -49,11 +49,22 @@ const lens = new LensClient({
 })
 console.log(`[lens] observability ${lens.enabled ? 'ENABLED' : 'disabled (no ANVIA_LENS_* env)'}`)
 
-const model = createCompletionModel({
+const primaryModelId = process.env.AGENT_MODEL ?? 'gpt-5.6-luna'
+const primaryModel = createCompletionModel({
   baseUrl: openaiBaseUrl,
   apiKey: openaiApiKey,
-  modelId: process.env.AGENT_MODEL ?? 'gpt-5.6-luna'
+  modelId: primaryModelId
 })
+const fallbackModelId = process.env.AGENT_FALLBACK_MODEL?.trim()
+const model = fallbackModelId && fallbackModelId !== primaryModelId
+  ? createFallbackCompletionModel(
+      primaryModel,
+      createCompletionModel({ baseUrl: openaiBaseUrl, apiKey: openaiApiKey, modelId: fallbackModelId })
+    )
+  : primaryModel
+if (fallbackModelId && fallbackModelId !== primaryModelId) {
+  console.log(`[agent] model=${primaryModelId} fallback=${fallbackModelId}`)
+}
 
 // Cheap fast model as LLM injection judge (runs after regex guardrails).
 const judgeModel = process.env.JUDGE_MODEL

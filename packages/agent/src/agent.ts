@@ -52,7 +52,7 @@ export type CreateAgentOptions = ToolDeps & {
 
 /** Summarize history once context projects beyond ~12k tokens. */
 const DEFAULT_COMPACTION_TOKENS = 12_000
-const RETRY_POLICY = { maxAttempts: 3, initialDelayMs: 500, maxDelayMs: 2000 } as const
+const RETRY_POLICY = { maxAttempts: 2, initialDelayMs: 500, maxDelayMs: 2000 } as const
 
 /** Deterministic fallback when the summary LLM fails/returns empty so a user session never deadlocks. */
 function fallbackSummary(messages: readonly Message[]): string {

@@ -12,7 +12,7 @@ export type {
 } from './types.js'
 export { createMemoryAgent, runAgent } from './agent.js'
 export type { CreateAgentOptions, RunAgentResult } from './agent.js'
-export { createCompletionModel } from './providers/openai.js'
+export { createCompletionModel, createFallbackCompletionModel } from './providers/openai.js'
 export type { ProviderConfig } from './providers/openai.js'
 export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'

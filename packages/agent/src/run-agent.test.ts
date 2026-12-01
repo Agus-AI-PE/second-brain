@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { CompletionModel, CompletionRequest, CompletionResponse } from '@anvia/core'
 import { ConversationMemoryStore } from './conversation-memory.js'
 import { createMemoryAgent, runAgent } from './agent.js'
+import { createFallbackCompletionModel } from './providers/openai.js'
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2, cachedInputTokens: 0, cacheCreationInputTokens: 0 }
 
@@ -155,5 +156,27 @@ describe('runAgent retry + failure kinds', () => {
     const compacted = await memory.load({ scope: { sessionId: 'tg:99' } })
     expect(compacted[0]?.role).toBe('system')
     expect(String(compacted[0]?.content)).toContain('Ringkasan otomatis (fallback)')
+  })
+})
+
+describe('createFallbackCompletionModel', () => {
+  it('switches to fallback on transient 503/429 errors', async () => {
+    const primary = flakyModel(Object.assign(new Error('503 This model is temporarily unavailable'), { status: 503 }), 10)
+    const fallback = flakyModel(new Error('unused'), 0, 'from-fallback')
+    const model = createFallbackCompletionModel(primary, fallback)
+
+    const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
+    expect(result).toEqual({ ok: true, reply: 'from-fallback' })
+  })
+
+  it('does not swallow non-transient errors (e.g. 401)', async () => {
+    const primary = flakyModel(Object.assign(new Error('401 Unauthorized'), { status: 401 }), 10)
+    const fallback = flakyModel(new Error('unused'), 0, 'should-not-run')
+    const fallbackSpy = vi.spyOn(fallback, 'completion')
+    const model = createFallbackCompletionModel(primary, fallback)
+
+    const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
+    expect(result.ok).toBe(false)
+    expect(fallbackSpy).not.toHaveBeenCalled()
   })
 })

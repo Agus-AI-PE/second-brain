@@ -169,14 +169,40 @@ describe('createFallbackCompletionModel', () => {
     expect(result).toEqual({ ok: true, reply: 'from-fallback' })
   })
 
-  it('does not swallow non-transient errors (e.g. 401)', async () => {
-    const primary = flakyModel(Object.assign(new Error('401 Unauthorized'), { status: 401 }), 10)
-    const fallback = flakyModel(new Error('unused'), 0, 'should-not-run')
-    const fallbackSpy = vi.spyOn(fallback, 'completion')
-    const model = createFallbackCompletionModel(primary, fallback)
+  it('switches to fallback when primary model is removed/unknown (400 Unknown model / 404 model_not_found)', async () => {
+    const cases = [
+      Object.assign(new Error('400 Unknown model. Call /v1/models to list the models for your key.'), { status: 400 }),
+      Object.assign(new Error('404 The model `hy4-flash` does not exist or you do not have access to it.'), { status: 404, code: 'model_not_found' }),
+      Object.assign(new Error('400 Model hy4-flash has been deprecated'), { status: 400 }),
+      Object.assign(new Error('404 No endpoints found for hy4-flash'), { status: 404 })
+    ]
 
-    const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
-    expect(result.ok).toBe(false)
-    expect(fallbackSpy).not.toHaveBeenCalled()
+    for (const err of cases) {
+      const primary = flakyModel(err, 10)
+      const fallback = flakyModel(new Error('unused'), 0, 'from-fallback')
+      const model = createFallbackCompletionModel(primary, fallback)
+
+      const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
+      expect(result).toEqual({ ok: true, reply: 'from-fallback' })
+    }
+  })
+
+  it('does not swallow unrelated client errors (e.g. 401 auth, 400 invalid payload/context length)', async () => {
+    const cases = [
+      Object.assign(new Error('401 Unauthorized'), { status: 401 }),
+      Object.assign(new Error('400 Invalid parameter: temperature'), { status: 400 }),
+      Object.assign(new Error("400 This model's maximum context length is 128000 tokens"), { status: 400 })
+    ]
+
+    for (const err of cases) {
+      const primary = flakyModel(err, 10)
+      const fallback = flakyModel(new Error('unused'), 0, 'should-not-run')
+      const fallbackSpy = vi.spyOn(fallback, 'completion')
+      const model = createFallbackCompletionModel(primary, fallback)
+
+      const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
+      expect(result.ok).toBe(false)
+      expect(fallbackSpy).not.toHaveBeenCalled()
+    }
   })
 })

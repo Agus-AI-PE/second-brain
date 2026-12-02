@@ -20,18 +20,26 @@ export function createCompletionModel(config: ProviderConfig): CompletionModel {
 
 const FALLBACK_STATUS = new Set([408, 429, 500, 502, 503, 504])
 const FALLBACK_PATTERN = /fetch failed|econnreset|econnrefused|etimedout|und_err|cloudflare|challenge|rate.?limit|too many requests|\b429\b|\b50[0234]\b|temporarily unavailable|service unavailable|bad gateway|timeout|timed out/i
+const MODEL_UNAVAILABLE_CODE = new Set(['model_not_found', 'unknown_model'])
+const MODEL_UNAVAILABLE_PATTERN = /unknown.?model|invalid.?model|not a valid model|model[_ ]not[_ ]found|no endpoints found|model\b[^.\n]{0,60}\b(?:not found|does not exist|no longer (?:available|supported)|deprecated|removed|unavailable)/i
 
 function shouldFallback(err: unknown): boolean {
-  if (err && typeof err === 'object' && 'status' in err && typeof err.status === 'number') {
-    if (FALLBACK_STATUS.has(err.status)) return true
+  if (err && typeof err === 'object') {
+    if ('status' in err && typeof err.status === 'number' && FALLBACK_STATUS.has(err.status)) {
+      return true
+    }
+    if ('code' in err && typeof err.code === 'string' && MODEL_UNAVAILABLE_CODE.has(err.code.toLowerCase())) {
+      return true
+    }
   }
-  return err instanceof Error && FALLBACK_PATTERN.test(err.message)
+  return err instanceof Error && (FALLBACK_PATTERN.test(err.message) || MODEL_UNAVAILABLE_PATTERN.test(err.message))
 }
 
 /**
  * Wraps a primary CompletionModel with a fallback model on transient provider
- * failures (429/503/5xx/timeout/network). Non-transient errors (e.g. 400/401)
- * propagate immediately.
+ * failures (429/503/5xx/timeout/network) or when the primary model has been
+ * removed/unknown on the provider (e.g. 400 Unknown model, 404 model_not_found).
+ * Other client errors (e.g. 400 invalid payload, 401 auth) propagate immediately.
  */
 export function createFallbackCompletionModel(
   primary: CompletionModel,

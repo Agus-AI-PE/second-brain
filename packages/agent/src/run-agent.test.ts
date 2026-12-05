@@ -153,6 +153,8 @@ describe('runAgent retry + failure kinds', () => {
     const result = await runAgent(agent, { telegramUserId: '99', chatId: '99', message: 'Hello' })
     expect(result).toEqual({ ok: true, reply: 'halo balik!' })
     expect(seenRequests.every((r) => r.providerOptions?.reasoning_effort === 'low')).toBe(true)
+    const compactorReq = seenRequests.find((r) => r.instructions?.includes('Summarize the conversation transcript'))
+    expect(compactorReq?.instructions).toContain('numbers, prices/amounts, dates/times')
     const compacted = await memory.load({ scope: { sessionId: 'tg:99' } })
     expect(compacted[0]?.role).toBe('system')
     expect(String(compacted[0]?.content)).toContain('Ringkasan otomatis (fallback)')

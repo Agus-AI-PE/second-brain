@@ -4,6 +4,7 @@ import { Queue } from 'bullmq'
 import type { Redis } from 'ioredis'
 import { embedText } from './embed.js'
 import { searchMemoryVectors } from './vector.js'
+import { extractSearchSnippet } from './search-snippet.js'
 
 /**
  * Prisma-backed MemoryStore satisfying the @second-brain/agent contract.
@@ -73,7 +74,7 @@ export class PrismaMemoryStore implements MemoryStore {
     const hits = await searchMemoryVectors(vector, user.id, input.topK)
     return hits.map((h) => ({
       memoryId: h.id,
-      content: h.content,
+      content: extractSearchSnippet(h.content, input.query),
       score: h.score,
       sourceType: h.meta?.sourceType ?? 'text',
       sourceUrl: h.meta?.sourceUrl ?? null,

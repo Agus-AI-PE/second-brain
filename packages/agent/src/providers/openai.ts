@@ -1,5 +1,5 @@
 import { OpenAIClient } from '@anvia/openai'
-import type { CompletionModel } from '@anvia/core'
+import type { CompletionModel, CompletionRequest } from '@anvia/core'
 
 export type ProviderConfig = {
   baseUrl: string
@@ -7,15 +7,38 @@ export type ProviderConfig = {
   modelId: string
 }
 
+/**
+ * Reasoning-family models (GPT-5/6, o-series) reject custom `temperature`
+ * values on OpenAI-compatible chat endpoints with HTTP 400. Strip `temperature`
+ * for these models across all callers (agent turns, memory compactor, judge).
+ */
+const NO_TEMPERATURE_MODEL = /^(?:openai\/)?(?:gpt-[56]|o[134])(?:\b|[-.])/i
+
+export function sanitizeModelRequest(modelId: string, request: CompletionRequest): CompletionRequest {
+  if (!NO_TEMPERATURE_MODEL.test(modelId) || request.temperature === undefined) return request
+  const { temperature: _, ...rest } = request
+  return rest
+}
+
 export function createCompletionModel(config: ProviderConfig): CompletionModel {
   const client = new OpenAIClient({
     apiKey: config.apiKey,
     baseUrl: config.baseUrl
   })
-  return client.completionModel({
+  const base = client.completionModel({
     modelId: config.modelId,
     api: 'chat'
   })
+  if (!NO_TEMPERATURE_MODEL.test(config.modelId)) return base
+  return {
+    provider: base.provider,
+    modelId: base.modelId,
+    contextLimits: base.contextLimits,
+    capabilities: { ...base.capabilities, streaming: false },
+    controls: base.controls,
+    traceRequest: (request, options) => base.traceRequest?.(sanitizeModelRequest(base.modelId, request), options),
+    completion: (request, options) => base.completion(sanitizeModelRequest(base.modelId, request), options)
+  }
 }
 
 const FALLBACK_STATUS = new Set([408, 429, 500, 502, 503, 504])

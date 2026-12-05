@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { CompletionModel, CompletionRequest, CompletionResponse } from '@anvia/core'
 import { ConversationMemoryStore } from './conversation-memory.js'
 import { createMemoryAgent, runAgent } from './agent.js'
-import { createFallbackCompletionModel } from './providers/openai.js'
+import { createFallbackCompletionModel, sanitizeModelRequest } from './providers/openai.js'
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2, cachedInputTokens: 0, cacheCreationInputTokens: 0 }
 
@@ -206,5 +206,17 @@ describe('createFallbackCompletionModel', () => {
       expect(result.ok).toBe(false)
       expect(fallbackSpy).not.toHaveBeenCalled()
     }
+  })
+})
+
+describe('sanitizeModelRequest', () => {
+  it('strips temperature for GPT-5/6 and o-series models while preserving it for others', () => {
+    const req = { chatHistory: [], tools: [], temperature: 0.2, maxTokens: 2048 } as unknown as CompletionRequest
+    expect(sanitizeModelRequest('gpt-6-luna', req).temperature).toBeUndefined()
+    expect(sanitizeModelRequest('gpt-5.6-luna', req).temperature).toBeUndefined()
+    expect(sanitizeModelRequest('openai/gpt-6-luna', req).temperature).toBeUndefined()
+    expect(sanitizeModelRequest('o3-mini', req).temperature).toBeUndefined()
+    expect(sanitizeModelRequest('glm-4.7-flash', req).temperature).toBe(0.2)
+    expect(sanitizeModelRequest('glm-5.3-flash', req).temperature).toBe(0.2)
   })
 })

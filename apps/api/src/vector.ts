@@ -19,6 +19,10 @@ export type MemoryMeta = {
   sourceType: string
   sourceUrl: string | null
   createdAt: string
+  /** Numeric epoch ms for Qdrant range filtering (added alongside ISO createdAt). */
+  createdAtMs?: number
+  /** Model id used to generate the stored vectors (for drift detection). */
+  embeddingModel?: string
 }
 
 export async function upsertMemoryVector(
@@ -27,11 +31,21 @@ export async function upsertMemoryVector(
   vector: number[],
   meta: MemoryMeta
 ): Promise<void> {
+  await upsertMemoryChunks(memoryId, content, [{ document: content, vector }], meta)
+}
+
+export async function upsertMemoryChunks(
+  memoryId: string,
+  content: string,
+  embeddings: Array<{ document: string; vector: number[] }>,
+  meta: MemoryMeta
+): Promise<void> {
+  await memoryStore.ensure()
   const doc: EmbeddedDocument<string, MemoryMeta> = {
     id: memoryId,
     document: content,
     metadata: meta,
-    embeddings: [{ document: content, vector }]
+    embeddings
   }
   await memoryStore.upsert({ documents: [doc] })
 }

@@ -5,9 +5,10 @@ import { Worker, type Job } from 'bullmq'
 import { Redis } from 'ioredis'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { upsertMemoryVector } from './vector.js'
+import { upsertMemoryChunks } from './vector.js'
 import { archiveToR2 } from './r2.js'
-import { embedText, EMBED_MODEL, EMBED_DIM } from './embed.js'
+import { embedTexts, EMBED_MODEL, EMBED_DIM } from './embed.js'
+import { chunkMemoryContent } from './chunk.js'
 
 const runCurl = promisify(execFile)
 
@@ -71,26 +72,46 @@ async function processJob(job: Job<{ memoryId: string }>): Promise<void> {
   }
 
   let content = memory.content
+  let sourceUrl = memory.sourceUrl
 
-  if (memory.sourceType === 'photo' && memory.telegramFileId) {
+  if (memory.sourceType === 'photo' && memory.telegramFileId && !content.trim()) {
     const { text, mistralFileId, archiveUrl } = await ocrTelegramFile(memory.telegramFileId)
     content = text
+    sourceUrl = archiveUrl
     await prisma.memory.update({
       where: { id: memory.id },
       data: { content, mistralFileId, sourceUrl: archiveUrl }
     })
   }
 
-  if (!content.trim()) throw new Error('No content to embed after OCR')
+  const chunks = chunkMemoryContent(content)
+  if (chunks.length === 0) throw new Error('No content to embed after OCR')
 
-  console.log(`[worker] embedding ${content.length} chars...`)
-  const vector = await embedText(content)
-  await upsertMemoryVector(memory.id, content, vector, {
-    userId: memory.userId,
-    memoryId: memory.id,
-    sourceType: memory.sourceType,
-    sourceUrl: memory.sourceUrl,
-    createdAt: memory.createdAt.toISOString()
+  console.log(`[worker] embedding memory=${memory.id} chars=${content.length} chunks=${chunks.length} model=${EMBED_MODEL}...`)
+  const vectors = await embedTexts(chunks)
+  await upsertMemoryChunks(
+    memory.id,
+    content,
+    chunks.map((chunk, i) => ({ document: chunk, vector: vectors[i]! })),
+    {
+      userId: memory.userId,
+      memoryId: memory.id,
+      sourceType: memory.sourceType,
+      sourceUrl,
+      createdAt: memory.createdAt.toISOString(),
+      createdAtMs: memory.createdAt.getTime(),
+      embeddingModel: EMBED_MODEL
+    }
+  )
+
+  await prisma.memory.update({
+    where: { id: memory.id },
+    data: {
+      embeddingStatus: 'INDEXED',
+      embeddingModel: EMBED_MODEL,
+      embeddedAt: new Date(),
+      embeddingError: null
+    }
   })
 }
 
@@ -101,8 +122,37 @@ const worker = new Worker('embedding', processJob, {
 
 worker.on('completed', (job) => console.log(`[worker] SAVE OK memory=${job.data.memoryId}`))
 worker.on('failed', (job, err) => {
-  console.error(`[worker] SAVE FAILED (${job?.attemptsMade}/${MAX_RETRIES}) memory=${job?.data.memoryId}: ${err.message}`)
+  const maxAttempts = job?.opts.attempts ?? MAX_RETRIES
+  const attemptsMade = job?.attemptsMade ?? 0
+  const exhausted = attemptsMade >= maxAttempts
+  console.error(`[worker] SAVE FAILED (${attemptsMade}/${maxAttempts}) memory=${job?.data.memoryId}: ${err.message}`)
+  if (job?.data.memoryId) {
+    void prisma.memory.update({
+      where: { id: job.data.memoryId },
+      data: {
+        embeddingStatus: exhausted ? 'FAILED' : 'PENDING',
+        embeddingError: err.message.slice(0, 500)
+      }
+    }).catch((updateErr) => {
+      console.error(`[worker] failed to record embeddingError for memory=${job.data.memoryId}: ${updateErr instanceof Error ? updateErr.message : updateErr}`)
+    })
+  }
 })
 worker.on('error', (err) => console.error('worker error:', err.message))
 
-console.log(`Embedding worker started on ${redisUrl}, model=${EMBED_MODEL}, ocr=mistral-ocr`)
+console.log(`Embedding worker started on ${redisUrl}, model=${EMBED_MODEL} (dim=${EMBED_DIM}), ocr=mistral-ocr`)
+
+// Non-fatal startup drift check: surface stale/unindexed memories when EMBED_MODEL changes.
+void prisma.memory.count({
+  where: {
+    OR: [
+      { embeddingStatus: { not: 'INDEXED' } },
+      { embeddingModel: null },
+      { embeddingModel: { not: EMBED_MODEL } }
+    ]
+  }
+}).then((stale) => {
+  if (stale > 0) {
+    console.warn(`[worker] ${stale} memory row(s) need (re)indexing for model=${EMBED_MODEL}. Run: pnpm --dir apps/api run reindex`)
+  }
+}).catch(() => {})

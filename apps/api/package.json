@@ -4,6 +4,8 @@
   "scripts": {
     "dev": "dotenv -e ../../.env -- tsx watch src/index.ts",
     "worker": "dotenv -e ../../.env -- tsx src/worker.ts",
+    "reindex": "dotenv -e ../../.env -- tsx src/reindex.ts",
+    "test": "tsx --test src/*.test.ts",
     "build": "tsc",
     "start": "node dist/index.js",
     "db:migrate": "dotenv -e ../../.env -- prisma migrate dev",

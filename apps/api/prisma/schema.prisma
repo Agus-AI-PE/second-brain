@@ -43,20 +43,31 @@ model AccessRequest {
   @@index([status, createdAt])
 }
 
+enum EmbeddingStatus {
+  PENDING
+  INDEXED
+  FAILED
+}
+
 model Memory {
-  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId          String   @db.Uuid
-  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  telegramFileId  String?
-  mistralFileId   String?
-  telegramChatId  BigInt?
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String          @db.Uuid
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  telegramFileId    String?
+  mistralFileId     String?
+  telegramChatId    BigInt?
   telegramMessageId Int?
-  content         String
-  sourceUrl       String?
-  sourceType      String
-  createdAt       DateTime @default(now())
+  content           String
+  sourceUrl         String?
+  sourceType        String
+  embeddingStatus   EmbeddingStatus @default(PENDING)
+  embeddingModel    String?
+  embeddedAt        DateTime?
+  embeddingError    String?
+  createdAt         DateTime        @default(now())
 
   @@index([userId, createdAt])
+  @@index([embeddingStatus, embeddingModel])
 }
 
 model Reminder {

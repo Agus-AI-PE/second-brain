@@ -1,5 +1,6 @@
 import { QdrantVectorClient } from '@anvia/qdrant'
 import type { EmbeddedDocument, VectorMetadata } from '@anvia/core/embeddings'
+import { vectorFilter } from '@anvia/core/vector-store'
 
 export const QDRANT_URL = process.env.QDRANT_URL ?? 'http://localhost:6333'
 export const COLLECTION_NAME = process.env.QDRANT_COLLECTION ?? 'memories'
@@ -19,6 +20,14 @@ export type MemoryMeta = {
   sourceType: string
   sourceUrl: string | null
   createdAt: string
+  createdAtMs?: number
+  embeddingModel?: string
+}
+
+export type VectorSearchFilters = {
+  sourceType?: string
+  createdAfter?: Date
+  createdBefore?: Date
 }
 
 export async function upsertMemoryVector(
@@ -27,6 +36,7 @@ export async function upsertMemoryVector(
   vector: number[],
   meta: MemoryMeta
 ): Promise<void> {
+  await memoryStore.ensure()
   const doc: EmbeddedDocument<string, MemoryMeta> = {
     id: memoryId,
     document: content,
@@ -43,20 +53,47 @@ export async function deleteMemoryVector(memoryId: string): Promise<void> {
 export async function searchMemoryVectors(
   vector: number[],
   userId: string,
-  topK = 5
+  topK = 5,
+  filters?: VectorSearchFilters
 ): Promise<Array<{ id: string; content: string; score: number; meta: MemoryMeta | undefined }>> {
   await memoryStore.ensure()
+  const filter = filters?.sourceType
+    ? vectorFilter.and(
+        vectorFilter.eq('userId', userId),
+        vectorFilter.eq('sourceType', filters.sourceType)
+      )
+    : vectorFilter.eq('userId', userId)
+
+  // Date bounds are post-filtered via ISO meta.createdAt so legacy points
+  // indexed before `createdAtMs` existed still match accurately.
+  const hasDateBounds = Boolean(filters?.createdAfter || filters?.createdBefore)
+  const fetchLimit = hasDateBounds ? Math.max(topK * 4, 25) : topK
+
   const results = await memoryStore.search({
     vector,
-    topK,
-    filter: { type: 'eq', key: 'userId', value: userId }
+    topK: fetchLimit,
+    filter
   })
-  return results.map((r) => ({
-    id: r.id,
-    content: r.document,
-    score: r.score,
-    meta: r.metadata as MemoryMeta | undefined
-  }))
+
+  const afterMs = filters?.createdAfter?.getTime()
+  const beforeMs = filters?.createdBefore?.getTime()
+
+  return results
+    .map((r) => ({
+      id: r.id,
+      content: r.document,
+      score: r.score,
+      meta: r.metadata as MemoryMeta | undefined
+    }))
+    .filter((r) => {
+      if (!hasDateBounds) return true
+      const ts = r.meta?.createdAtMs ?? (r.meta?.createdAt ? Date.parse(r.meta.createdAt) : Number.NaN)
+      if (Number.isNaN(ts)) return false
+      if (afterMs !== undefined && ts < afterMs) return false
+      if (beforeMs !== undefined && ts > beforeMs) return false
+      return true
+    })
+    .slice(0, topK)
 }
 
 export type { VectorMetadata }

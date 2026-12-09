@@ -5,6 +5,10 @@ import { parseReminderTime } from './reminder.js'
 
 export type {
   MemoryRecord,
+  MemorySearchInput,
+  MemorySearchHit,
+  MemoryListInput,
+  MemoryListResult,
   MemoryStore,
   EmbedFn,
   ToolDeps,
@@ -16,7 +20,10 @@ export { createCompletionModel, createFallbackCompletionModel } from './provider
 export type { ProviderConfig } from './providers/openai.js'
 export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'
+export { createListMemoriesTool } from './tools/list-memories.js'
+export { createGetMemoryTool } from './tools/get-memory.js'
 export { createSetReminderTool } from './tools/set-reminder.js'
+export { parseOptionalDate } from './tools/date-filter.js'
 export { BASE_INSTRUCTIONS } from './prompts/base-instructions.js'
 export { detectIntent, isExplicitSave, type Intent } from './intent.js'
 export { parseReminderTime, type ReminderParseResult } from './reminder.js'

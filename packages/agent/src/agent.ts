@@ -6,6 +6,8 @@ import type { McpServer } from '@anvia/core/mcp'
 import type { AgentObservabilityOptions } from '@anvia/core/observability'
 import { createSaveMemoryTool } from './tools/save-memory.js'
 import { createSearchMemoryTool } from './tools/search-memory.js'
+import { createListMemoriesTool } from './tools/list-memories.js'
+import { createGetMemoryTool } from './tools/get-memory.js'
 import { createSetReminderTool } from './tools/set-reminder.js'
 import { BASE_INSTRUCTIONS } from './prompts/base-instructions.js'
 import { createMemoryGuardrailPolicy } from './guardrails.js'
@@ -28,6 +30,11 @@ export type CreateAgentOptions = ToolDeps & {
    * choose the destination.
    */
   trustedChatId?: string
+  /**
+   * Binds each user's trusted Telegram user id at request time so in-process
+   * memory tools always scope to the actual sender, never an LLM-chosen id.
+   */
+  trustedTelegramUserId?: string
   /**
    * Attachment bound by the host for this request (archived file from Telegram).
    * When set, save_memory automatically attaches sourceUrl + file link; the LLM
@@ -105,7 +112,7 @@ function createResilientCompactor(model: CompletionModel): MemoryCompactor {
 }
 
 export function createMemoryAgent(options: CreateAgentOptions): Agent {
-  const { store, embed, model, memory, scheduleReminder, trustedChatId, attachment, judgeModel, mcpServers, observability } = options
+  const { store, embed, model, memory, scheduleReminder, trustedChatId, trustedTelegramUserId, attachment, judgeModel, mcpServers, observability } = options
   const compactionConfig = options.compaction === false ? undefined : (options.compaction ?? {})
   // Compaction needs both the policy and the store capability (revision +
   // atomic prefix replacement, implemented by ConversationMemoryStore).
@@ -136,8 +143,10 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
     tools: mcpServers
       ? []
       : [
-          createSaveMemoryTool({ store, embed }, attachment),
-          createSearchMemoryTool({ store, embed }),
+          createSaveMemoryTool({ store, embed }, attachment, trustedTelegramUserId),
+          createSearchMemoryTool({ store, embed }, trustedTelegramUserId),
+          createListMemoriesTool({ store, embed }, trustedTelegramUserId),
+          createGetMemoryTool({ store, embed }, trustedTelegramUserId),
           createSetReminderTool({ store, embed, scheduleReminder }, trustedChatId ?? '')
         ]
   }) as Agent

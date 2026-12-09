@@ -104,6 +104,7 @@ async function agentFor(chatId: string, telegramUserId: string, attachment?: { s
     judgeModel,
     memory: new ConversationMemoryStore({ redis, ttlSeconds: 24 * 60 * 60 }),
     trustedChatId: chatId,
+    trustedTelegramUserId: telegramUserId,
     attachment,
     mcpServers,
     observability: lens.enabled

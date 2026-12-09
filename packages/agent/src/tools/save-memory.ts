@@ -8,7 +8,8 @@ import type { ToolDeps } from '../types.js'
  */
 export function createSaveMemoryTool(
   { store }: ToolDeps,
-  attachment?: { sourceUrl: string; sourceType: string }
+  attachment?: { sourceUrl: string; sourceType: string },
+  trustedTelegramUserId?: string
 ) {
   return createTool({
     name: 'save_memory',
@@ -23,16 +24,17 @@ export function createSaveMemoryTool(
       queued: z.boolean()
     }),
     execute: async ({ telegramUserId, content, url }) => {
-      if (!/^\d+$/.test(telegramUserId)) throw new Error('telegramUserId must be numeric')
+      const boundUserId = trustedTelegramUserId || telegramUserId
+      if (!/^\d+$/.test(boundUserId)) throw new Error('telegramUserId must be numeric')
       const sourceUrl = attachment?.sourceUrl ?? url ?? null
       const sourceType = attachment?.sourceType ?? (url ? 'url' : 'text')
       const memory = await store.createMemory({
-        telegramUserId,
+        telegramUserId: boundUserId,
         content: content.slice(0, 100_000),
         sourceType,
         sourceUrl
       })
-      console.log(`[tool] save_memory OK memory=${memory.id} user=${telegramUserId} type=${sourceType}${sourceUrl ? ' src=linked' : ''}`)
+      console.log(`[tool] save_memory OK memory=${memory.id} user=${boundUserId} type=${sourceType}${sourceUrl ? ' src=linked' : ''}`)
       return { memoryId: memory.id, queued: true }
     }
   })

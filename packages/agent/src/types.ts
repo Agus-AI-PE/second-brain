@@ -11,6 +11,39 @@ export type MemoryRecord = {
   createdAt: Date
 }
 
+export type MemorySearchInput = {
+  telegramUserId: string
+  query: string
+  topK: number
+  createdAfter?: Date
+  createdBefore?: Date
+  sourceType?: string
+}
+
+export type MemorySearchHit = {
+  memoryId: string
+  content: string
+  score: number
+  sourceType: string
+  sourceUrl: string | null
+  createdAt: string
+}
+
+export type MemoryListInput = {
+  telegramUserId: string
+  limit: number
+  offset?: number
+  createdAfter?: Date
+  createdBefore?: Date
+  sourceType?: string
+  keyword?: string
+}
+
+export type MemoryListResult = {
+  total: number
+  memories: MemoryRecord[]
+}
+
 /**
  * Storage contract the host application implements.
  * The agent package owns no database client.
@@ -23,11 +56,9 @@ export interface MemoryStore {
     sourceType: string
     sourceUrl: string | null
   }): Promise<MemoryRecord>
-  searchVectors(input: {
-    telegramUserId: string
-    query: string
-    topK: number
-  }): Promise<Array<{ memoryId: string; content: string; score: number; sourceType: string; sourceUrl: string | null; createdAt: string }>>
+  searchVectors(input: MemorySearchInput): Promise<MemorySearchHit[]>
+  listMemories(input: MemoryListInput): Promise<MemoryListResult>
+  getMemory(input: { telegramUserId: string; memoryId: string }): Promise<MemoryRecord | null>
   createReminder(input: {
     telegramUserId: string
     chatId: string

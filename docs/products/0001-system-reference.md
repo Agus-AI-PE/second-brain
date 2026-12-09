@@ -1,6 +1,6 @@
 # System Reference
 
-Status: Current (direview 2026-11-15). Sumber: implementasi aktual + PRD.
+Status: Current (direview 2026-12-09). Sumber: implementasi aktual + PRD.
 
 Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dokumen diarsipkan, di-OCR, di-embed, lalu bisa dicari lewat agent dengan memory dan reminder.
 
@@ -36,7 +36,7 @@ Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dok
 │   │       ├── eval.ts cli.ts               # RAG eval suite + agent CLI
 │   │       └── *.test.ts                    # vitest
 │   ├── dashboard/         # React + Vite admin UI
-│   └── mcp-server/        # MCP stdio: 3 tools memory + reminders
+│   └── mcp-server/        # MCP stdio: 5 tools memory + reminders
 └── packages/
     └── agent/             # @second-brain/agent: createMemoryAgent, classifier, tools,
                             # conversation memory, reminder queue, Lens observer
@@ -47,15 +47,15 @@ Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dok
 1. User kirim note/URL/foto/dokumen ke bot Telegram.
 2. Access control: user baru `PENDING`; admin approve/deny via inline button bot atau `/dashboard`. Inline actions dibatasi validasi `@anvia/channel`: ID unik, maks 5, array kosong tidak boleh — lihat `bugs/0005`.
 3. Bot persist row `Memory` dan enqueue job embedding (frasa eksplisit "simpan"/"remember this", atau intent hasil klasifikasi agent). URL disave → scrape server-side.
-4. Worker: download file Telegram → Mistral OCR → arsip R2 → embed OpenRouter → upsert vektor Qdrant.
-5. Search: bot embed query, search Qdrant filter `userId`, agent menjawab dari hasil dalam bahasa user.
+4. Worker: download file Telegram → Mistral OCR → arsip R2 → chunking dokumen panjang → embed OpenRouter → upsert vektor Qdrant → catat `embeddingStatus`/`embeddingModel` di Postgres.
+5. Search: bot jalankan hybrid search (Qdrant semantic + Postgres lexical/FTS digabung RRF) dengan filter `userId` + opsional `createdAfter`/`createdBefore`/`sourceType`; tersedia juga `list_memories` (kronologis/tanggal) dan `get_memory` (teks penuh). Agent menjawab dari hasil dalam bahasa user.
 6. Reminder: tool agent menjadwalkan delayed job BullMQ; `reminder-worker` kirim via Telegram, sweep menutup gap job telat (idempoten PENDING→SENDING→SENT).
 7. Tools yang sama diekspos via MCP untuk client eksternal (per-request spawn, context via env) — lihat `decision/0003`.
 
 ## Kontrak penting
 
-- **MemoryStore**: satu kontrak, satu implementasi (Prisma + Qdrant + BullMQ). Semua akses data lewat ini.
-- **Agent**: `createMemoryAgent({ store, embed, model, memory, trustedChatId, scheduleReminder })` → `runAgent()`. Tools tahu `chatId` dari trusted binding, bukan dari LLM. Retry: model call di-retry 3× (500ms→2s backoff) untuk error transient (`retries` opsi Agent); `runAgent` tambah 1 retry ekstra untuk transient yang lolos deteksi core (mis. CF challenge page berbentuk HTTP 200 HTML, lihat `bugs/0001`). `RunAgentResult` membedakan `kind: 'blocked'` (guardrail, message user-safe ditampilkan apa adanya) vs `kind: 'error'` (balasan non-error "kirim ulang", tanpa ❌). Boot bot melakukan warm-up ping model (silent, log-only).
+- **MemoryStore**: satu kontrak, satu implementasi (Prisma + Qdrant + BullMQ). Semua akses data lewat ini (`createMemory`, hybrid `searchVectors`, `listMemories`, `getMemory`, `createReminder`).
+- **Agent**: `createMemoryAgent({ store, embed, model, memory, trustedChatId, trustedTelegramUserId, scheduleReminder })` → `runAgent()`. Tools tahu `chatId` dan `telegramUserId` dari trusted binding, bukan dari LLM. Retry: model call di-retry 3× (500ms→2s backoff) untuk error transient (`retries` opsi Agent); `runAgent` tambah 1 retry ekstra untuk transient yang lolos deteksi core (mis. CF challenge page berbentuk HTTP 200 HTML, lihat `bugs/0001`). `RunAgentResult` membedakan `kind: 'blocked'` (guardrail, message user-safe ditampilkan apa adanya) vs `kind: 'error'` (balasan non-error "kirim ulang", tanpa ❌). Boot bot melakukan warm-up ping model (silent, log-only).
 - **Conversation memory**: Redis per user, TTL 24 jam, compaction otomatis saat proyeksi konteks > ~6K token (3 turn terakhir utuh + instruksi ringkasan yang mempertahankan detail angka/tanggal/nama/URL/`r2://`/ID); time context (WIB + aturan relative-time) disuntik per-turn. Snippet `search_memory` dibatasi 1.500 karakter per hasil secara query-aware (pembuka + jendela di sekitar kecocokan query) agar bagian tengah/akhir dokumen panjang tetap terbaca tanpa menggembungkan history.
 - **Lens**: `LensClient({ optional: true })` — disabled kalau env `ANVIA_LENS_*` kosong; flush per-request, close di shutdown.
 
@@ -65,6 +65,7 @@ Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dok
 |---|---|---|
 | REST API + dashboard | `pnpm --dir apps/api run dev` | :3000 |
 | Embed worker | `pnpm --dir apps/api run worker` | queue `embedding` |
+| Reindex / backfill | `pnpm --dir apps/api run reindex` | re-embed stale/unindexed (`--dry-run`, `--all`, `--direct`) |
 | Telegram bot | `pnpm --dir apps/platform run dev` | long-polling |
 | Reminder worker | `pnpm --dir apps/platform run reminder-worker` | queue `send-reminder` + sweep 60s |
 | Infra | `docker compose up -d` | Postgres 5432, Redis 6379, Qdrant 6333 |

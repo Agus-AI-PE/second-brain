@@ -19,6 +19,7 @@ import { PrismaAccessStore } from './access-store.js'
 import { handleTelegramCallback, handleTelegramText } from './handler.js'
 import { createMcpClient, mcpServerCommand } from './mcp.js'
 import { createLoginCode } from './dashboard-login.js'
+import { resolveFallbackModelConfig } from './model-config.js'
 
 const connectionString = process.env.DATABASE_URL
 if (!connectionString) throw new Error('DATABASE_URL is required')
@@ -50,20 +51,18 @@ const lens = new LensClient({
 console.log(`[lens] observability ${lens.enabled ? 'ENABLED' : 'disabled (no ANVIA_LENS_* env)'}`)
 
 const primaryModelId = process.env.AGENT_MODEL ?? 'gpt-5.6-luna'
-const primaryModel = createCompletionModel({
+const primaryConfig = {
   baseUrl: openaiBaseUrl,
   apiKey: openaiApiKey,
   modelId: primaryModelId
-})
-const fallbackModelId = process.env.AGENT_FALLBACK_MODEL?.trim()
-const model = fallbackModelId && fallbackModelId !== primaryModelId
-  ? createFallbackCompletionModel(
-      primaryModel,
-      createCompletionModel({ baseUrl: openaiBaseUrl, apiKey: openaiApiKey, modelId: fallbackModelId })
-    )
+}
+const primaryModel = createCompletionModel(primaryConfig)
+const fallbackConfig = resolveFallbackModelConfig(process.env, primaryConfig)
+const model = fallbackConfig
+  ? createFallbackCompletionModel(primaryModel, createCompletionModel(fallbackConfig))
   : primaryModel
-if (fallbackModelId && fallbackModelId !== primaryModelId) {
-  console.log(`[agent] model=${primaryModelId} fallback=${fallbackModelId}`)
+if (fallbackConfig) {
+  console.log(`[agent] model=${primaryModelId} fallback=${fallbackConfig.modelId} (${fallbackConfig.baseUrl})`)
 }
 
 // Cheap fast model as LLM injection judge (runs after regex guardrails).

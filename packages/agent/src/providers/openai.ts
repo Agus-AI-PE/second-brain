@@ -58,6 +58,19 @@ function shouldFallback(err: unknown): boolean {
   return err instanceof Error && (FALLBACK_PATTERN.test(err.message) || MODEL_UNAVAILABLE_PATTERN.test(err.message))
 }
 
+const DEFAULT_FALLBACK_COOLDOWN_MS = 60_000
+
+export type FallbackOptions = {
+  /**
+   * After a fallback-triggering primary failure, route directly to `fallback`
+   * for this duration so subsequent messages do not stall on a down primary
+   * gateway. Defaults to 60_000 ms (60s). Pass 0 to disable.
+   */
+  cooldownMs?: number
+  /** Injectable clock for deterministic tests. Defaults to Date.now. */
+  now?: () => number
+}
+
 /**
  * Wraps a primary CompletionModel with a fallback model on transient provider
  * failures (429/503/5xx/timeout/network) or when the primary model has been
@@ -66,22 +79,41 @@ function shouldFallback(err: unknown): boolean {
  */
 export function createFallbackCompletionModel(
   primary: CompletionModel,
-  fallback: CompletionModel
+  fallback: CompletionModel,
+  options?: FallbackOptions
 ): CompletionModel {
+  const cooldownMs = options?.cooldownMs ?? DEFAULT_FALLBACK_COOLDOWN_MS
+  const now = options?.now ?? Date.now
+  let primaryCooldownUntil = 0
+
   return {
     provider: primary.provider,
     modelId: primary.modelId,
     contextLimits: primary.contextLimits,
     capabilities: { ...primary.capabilities, streaming: false },
     controls: primary.controls,
-    traceRequest: (request, options) => primary.traceRequest?.(request, options),
-    async completion(request, options) {
+    traceRequest: (request, reqOptions) => primary.traceRequest?.(request, reqOptions),
+    async completion(request, reqOptions) {
+      if (cooldownMs > 0 && now() < primaryCooldownUntil) {
+        try {
+          return await fallback.completion(request, reqOptions)
+        } catch (err) {
+          // If fallback also fails during cooldown, clear cooldown so the next
+          // retry can probe primary again in case it already recovered.
+          primaryCooldownUntil = 0
+          throw err
+        }
+      }
       try {
-        return await primary.completion(request, options)
+        return await primary.completion(request, reqOptions)
       } catch (err) {
         if (!shouldFallback(err)) throw err
-        console.warn(`[model] ${primary.modelId} failed (${err instanceof Error ? err.message : err}), falling back to ${fallback.modelId}`)
-        return fallback.completion(request, options)
+        if (cooldownMs > 0) {
+          primaryCooldownUntil = now() + cooldownMs
+        }
+        const cooldownNote = cooldownMs > 0 ? ` (cooldown ${Math.round(cooldownMs / 1000)}s)` : ''
+        console.warn(`[model] ${primary.modelId} failed (${err instanceof Error ? err.message : err}), falling back to ${fallback.modelId}${cooldownNote}`)
+        return fallback.completion(request, reqOptions)
       }
     }
   }

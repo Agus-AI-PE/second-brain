@@ -17,7 +17,7 @@ export type {
 export { createMemoryAgent, runAgent } from './agent.js'
 export type { CreateAgentOptions, RunAgentResult } from './agent.js'
 export { createCompletionModel, createFallbackCompletionModel } from './providers/openai.js'
-export type { ProviderConfig } from './providers/openai.js'
+export type { ProviderConfig, FallbackOptions } from './providers/openai.js'
 export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'
 export { createListMemoriesTool } from './tools/list-memories.js'

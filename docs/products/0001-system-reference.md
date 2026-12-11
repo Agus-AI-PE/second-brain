@@ -78,7 +78,7 @@ Lihat `.env.example` untuk daftar lengkap. Ringkas:
 |---|---|
 | `DATABASE_URL` / `REDIS_URL` / `QDRANT_URL` | Infra |
 | `EMBED_URL` / `EMBED_MODEL` / `EMBED_API_KEY` / `EMBED_DIM` | OpenRouter embeddings |
-| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `AGENT_MODEL` / `AGENT_FALLBACK_MODEL` | Chat model agent (+ fallback opsional saat 429/503/timeout atau model utama dihapus/unknown) |
+| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `AGENT_MODEL` / `AGENT_FALLBACK_MODEL` / `AGENT_FALLBACK_API_KEY` | Chat model agent (+ fallback opsional lintas provider memakai `EMBED_URL` & `AGENT_FALLBACK_API_KEY \|\| EMBED_API_KEY` saat 429/503/timeout atau model utama dihapus/unknown, dengan cooldown primary 60 detik) |
 | `JUDGE_MODEL` | Model eval |
 | `TELEGRAM_BOT_TOKEN` / `ADMIN_TELEGRAM_ID` | Bot + approval admin |
 | `DASHBOARD_URL` | URL dashboard di pesan `/dashboard` |

@@ -207,6 +207,68 @@ describe('createFallbackCompletionModel', () => {
       expect(fallbackSpy).not.toHaveBeenCalled()
     }
   })
+
+  it('skips primary during cooldown after a fallback failure and probes primary again after cooldown expires', async () => {
+    let clock = 1_000
+    const primary = flakyModel(Object.assign(new Error('503 This model is temporarily unavailable'), { status: 503 }), 1, 'from-primary')
+    const fallback = flakyModel(new Error('unused'), 0, 'from-fallback')
+    const primarySpy = vi.spyOn(primary, 'completion')
+    const fallbackSpy = vi.spyOn(fallback, 'completion')
+    const model = createFallbackCompletionModel(primary, fallback, { cooldownMs: 60_000, now: () => clock })
+
+    // 1st call: primary fails 503 → fallback handles it and starts 60s cooldown.
+    const r1 = await model.completion({} as CompletionRequest)
+    expect(r1.choice[0]).toMatchObject({ type: 'text', text: 'from-fallback' })
+    expect(primarySpy).toHaveBeenCalledTimes(1)
+    expect(fallbackSpy).toHaveBeenCalledTimes(1)
+
+    // 2nd call within 60s: skips primary completely, goes straight to fallback.
+    clock += 30_000
+    const r2 = await model.completion({} as CompletionRequest)
+    expect(r2.choice[0]).toMatchObject({ type: 'text', text: 'from-fallback' })
+    expect(primarySpy).toHaveBeenCalledTimes(1)
+    expect(fallbackSpy).toHaveBeenCalledTimes(2)
+
+    // 3rd call after 60s: cooldown expired, probes primary again and recovers.
+    clock += 30_000
+    const r3 = await model.completion({} as CompletionRequest)
+    expect(r3.choice[0]).toMatchObject({ type: 'text', text: 'from-primary' })
+    expect(primarySpy).toHaveBeenCalledTimes(2)
+    expect(fallbackSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears cooldown if fallback fails during cooldown so the next attempt probes primary', async () => {
+    let clock = 1_000
+    let fallbackCalls = 0
+    const primary = flakyModel(Object.assign(new Error('503 unavailable'), { status: 503 }), 1, 'primary-recovered')
+    const fallback: CompletionModel = {
+      provider: 'mock-fb',
+      modelId: 'mock-fb-1',
+      capabilities: FULL_CAPS,
+      async completion(): Promise<CompletionResponse> {
+        fallbackCalls++
+        if (fallbackCalls === 2) throw Object.assign(new Error('429 rate limited'), { status: 429 })
+        return { choice: [{ type: 'text', text: 'from-fallback' }], usage, rawResponse: null }
+      }
+    } as unknown as CompletionModel
+    const primarySpy = vi.spyOn(primary, 'completion')
+    const model = createFallbackCompletionModel(primary, fallback, { cooldownMs: 60_000, now: () => clock })
+
+    // Primary fails → enters cooldown, fallback succeeds.
+    await model.completion({} as CompletionRequest)
+    expect(primarySpy).toHaveBeenCalledTimes(1)
+
+    // During cooldown, fallback fails → cooldown resets.
+    clock += 5_000
+    await expect(model.completion({} as CompletionRequest)).rejects.toThrow(/429/)
+    expect(primarySpy).toHaveBeenCalledTimes(1)
+
+    // Next attempt immediately probes primary instead of staying stuck in cooldown.
+    clock += 1_000
+    const recovered = await model.completion({} as CompletionRequest)
+    expect(recovered.choice[0]).toMatchObject({ type: 'text', text: 'primary-recovered' })
+    expect(primarySpy).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('sanitizeModelRequest', () => {

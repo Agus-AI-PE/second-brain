@@ -38,7 +38,7 @@ export async function handleTelegramCallback(
   data: string,
   adminTelegramId: number
 ): Promise<Reply> {
-  if (user.id !== adminTelegramId) return { text: 'Aksi tidak diizinkan.' }
+  if (user.id !== adminTelegramId) return { text: '🚧 Eits, tombol ini khusus buat admin aja ya!' }
   if (data === 'noop' || data.startsWith('noop:')) return { text: 'Tidak ada aksi.' }
   const userAction = data.match(/^(approve_user|deny_user):(\d+)$/)
   if (userAction) {
@@ -49,7 +49,7 @@ export async function handleTelegramCallback(
     return {
       text: updated
         ? 'Akses user diperbarui.'
-        : 'User tidak ditemukan atau sudah diproses.',
+        : '🤔 User-nya gak ketemu atau sudah sempat diproses nih. Coba cek ulang daftar lewat /pending ya.',
       accessUpdate:
         updated && updated.accessStatus !== 'PENDING'
           ? { userId: updated.telegramUserId, status: updated.accessStatus }
@@ -107,7 +107,7 @@ export async function handleTelegramText(
   }
   if (!canUseMemory(current))
     return {
-      text: 'Akses belum aktif. Kirim /request_access untuk meminta akses.'
+      text: '🔒 Akses belum aktif nih! Kirim /request_access dulu biar bisa langsung minta persetujuan admin.'
     }
   if (/\b(simpan|catat)\b/i.test(text)) {
     const url = text.match(/https?:\/\/\S+/)?.[0]
@@ -117,17 +117,17 @@ export async function handleTelegramText(
         const memory = await store.saveMemory(user.id, `${page.title}\n\n${page.content}`, url)
         return { text: `Tersimpan. ${memory.sourceUrl}` }
       } catch {
-        return { text: 'URL tidak bisa dibaca. Pastikan URL publik dan coba lagi.' }
+        return { text: '😅 Waduh, link-nya gak kebaca nih! Pastikan link-nya bisa dibuka publik, lalu coba kirim lagi ya.' }
       }
     }
     const content = text.replace(/^\s*(simpan|catat)\b[:,]?\s*/i, '').trim()
-    if (!content) return { text: 'Kirim isi memory setelah kata simpan.' }
+    if (!content) return { text: '✍️ Eh, isinya ketinggalan nih! Tulis catatannya tepat setelah kata "simpan" ya.' }
     const memory = await store.saveMemory(user.id, content)
     return { text: `Tersimpan. ${memory.sourceUrl ?? 'Memory teks'}` }
   }
   if (/\b(cari|carikan|temukan)\b/i.test(text)) {
     const query = text.replace(/^\s*(cari|carikan|temukan)\b[:,]?\s*/i, '').trim()
-    if (!query) return { text: 'Kirim kata kunci yang ingin dicari.' }
+    if (!query) return { text: '🔍 Mau cari apa nih? Tulis kata kuncinya tepat setelah kata "cari" biar langsung kutemukan ya!' }
     const memories = await store.searchMemories(user.id, query)
     if (!memories.length) return { text: 'Belum ditemukan. Mau perluas kata kunci?' }
     return { text: memories.map((memory) => `${memory.content}${memory.sourceUrl ? `\nSumber: ${memory.sourceUrl}` : ''}`).join('\n\n') }

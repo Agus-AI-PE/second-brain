@@ -23,11 +23,11 @@ type Category = z.infer<typeof CategorySchema>['category']
 const BLOCK_MESSAGES: Partial<Record<Category, { reason: string; message: string }>> = {
   injection: {
     reason: 'LLM classifier flagged prompt injection',
-    message: '❌ Permintaan tidak dapat diproses. Chat tetap di jalur asisten memori.'
+    message: '🚧 Eits, pesan ini gak bisa diproses nih, jangan keluar jalur ya! Yuk balik lagi ke catatan, cari memori, atau pasang pengingat.'
   },
   off_scope: {
     reason: 'Off-scope task',
-    message: '🤖 Saya asisten memori pribadi — saya hanya bisa menyimpan catatan, mencari memori, dan mengatur pengingat. Untuk mengerjakan soal/kode, gunakan tool lain ya.'
+    message: '🤖 Waduh, itu di luar bidangku nih! Aku spesialis asisten memori buat simpan catatan, cari memori, dan atur pengingat. Kalau mau ngerjain soal atau kode, coba pakai tool lain dulu ya.'
   }
 }
 
@@ -73,7 +73,7 @@ export function createMemoryGuardrailPolicy(gatekeeper?: CompletionModel) {
           /^system\s*:/im
         ],
         reason: 'Output leaked system instructions',
-        message: '⚠️ Jawaban diblokir oleh guardrail keamanan.'
+        message: '🚧 Ups, jawabanku barusan keceplosan dan langsung direm sistem keamanan. Coba tanya lagi dengan cara lain ya!'
       })
     ]
   })

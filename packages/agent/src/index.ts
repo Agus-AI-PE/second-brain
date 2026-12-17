@@ -22,7 +22,17 @@ export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'
 export { createListMemoriesTool } from './tools/list-memories.js'
 export { createGetMemoryTool } from './tools/get-memory.js'
-export { createSetReminderTool } from './tools/set-reminder.js'
+export {
+  createSetReminderTool,
+  MAX_REMINDER_BATCH,
+  reminderScheduleItemSchema,
+  setReminderSchedulesSchema,
+  setReminderOutputSchema,
+  prepareReminderBatch,
+  executeSetReminderBatch,
+  type ReminderScheduleItem,
+  type SetReminderBatchResult
+} from './tools/set-reminder.js'
 export { parseOptionalDate } from './tools/date-filter.js'
 export { BASE_INSTRUCTIONS } from './prompts/base-instructions.js'
 export { detectIntent, isExplicitSave, type Intent } from './intent.js'

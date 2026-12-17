@@ -2,7 +2,13 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import type { MemoryStore, ScheduleReminderFn } from '@second-brain/agent'
-import { parseOptionalDate } from '@second-brain/agent'
+import {
+  MAX_REMINDER_BATCH,
+  executeSetReminderBatch,
+  parseOptionalDate,
+  setReminderOutputSchema,
+  setReminderSchedulesSchema
+} from '@second-brain/agent'
 
 const PREVIEW_CHARS = 400
 const MAX_FULL_CONTENT_CHARS = 8_000
@@ -187,34 +193,28 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
   server.registerTool(
     'set_reminder',
     {
-      description: 'Schedule a reminder for the user in their current chat. Accepts ISO 8601 datetime with timezone offset.',
+      description:
+        `Schedule one or more reminders for the user in their current chat (up to ${MAX_REMINDER_BATCH} per call). ` +
+        'Put shared message content in "text" and list ISO 8601 datetimes with timezone offset in "schedules" (with an optional short "note" per date).',
       inputSchema: z.object({
-        text: z.string().min(1).describe('Reminder text'),
-        remindAt: z.string().datetime({ offset: true }).describe('ISO 8601 datetime with offset, e.g. 2026-09-12T15:00:00+07:00')
+        text: z.string().min(1).describe('Shared reminder text'),
+        schedules: setReminderSchedulesSchema
       }),
-      outputSchema: z.object({ reminderId: z.string(), remindAt: z.string() })
+      outputSchema: setReminderOutputSchema
     },
-    async ({ text, remindAt }) => {
-      const when = new Date(remindAt)
-      if (Number.isNaN(when.getTime())) throw new Error(`Invalid datetime: ${remindAt}`)
-      if (when.getTime() < Date.now()) throw new Error('remindAt is in the past')
-      const reminder = await store.createReminder({
-        telegramUserId: TELEGRAM_USER_ID,
-        chatId: CHAT_ID,
-        text,
-        remindAt: when
-      })
-      if (scheduleReminder) {
-        await scheduleReminder({
-          reminderId: reminder.id,
-          chatId: CHAT_ID,
+    async ({ text, schedules }) => {
+      const output = await executeSetReminderBatch(
+        { store, scheduleReminder },
+        {
           telegramUserId: TELEGRAM_USER_ID,
+          chatId: CHAT_ID,
           text,
-          deliverAt: reminder.remindAt
-        })
-      }
-      console.log(`[mcp-server] set_reminder OK reminder=${reminder.id} at=${remindAt} chat=${CHAT_ID}`)
-      const output = { reminderId: reminder.id, remindAt: reminder.remindAt.toISOString() }
+          schedules
+        }
+      )
+      console.log(
+        `[mcp-server] set_reminder OK count=${output.count} first=${output.reminders[0]?.remindAt ?? '-'} chat=${CHAT_ID}`
+      )
       return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }
     }
   )

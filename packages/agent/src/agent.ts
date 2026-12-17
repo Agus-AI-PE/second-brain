@@ -1,4 +1,4 @@
-import { Agent } from '@anvia/core'
+import { Agent, CompletionProviderOutputError } from '@anvia/core'
 import type { CompletionModel, MemoryStore as AnviaMemoryStore, Message } from '@anvia/core'
 import { createSummaryMemoryCompactor } from '@anvia/core/memory'
 import type { MemoryCompactor } from '@anvia/core/memory'
@@ -118,11 +118,11 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
   // atomic prefix replacement, implemented by ConversationMemoryStore).
   const compaction = memory?.compaction && compactionConfig !== undefined
     ? {
-        trigger: { afterTokens: compactionConfig.afterTokens ?? DEFAULT_COMPACTION_TOKENS },
-        retention: { recentTurns: compactionConfig.recentTurns ?? 3 },
-        compactor: createResilientCompactor(model),
-        conflictRetries: { maxAttempts: 3 }
-      }
+      trigger: { afterTokens: compactionConfig.afterTokens ?? DEFAULT_COMPACTION_TOKENS },
+      retention: { recentTurns: compactionConfig.recentTurns ?? 3 },
+      compactor: createResilientCompactor(model),
+      conflictRetries: { maxAttempts: 3 }
+    }
     : undefined
   return new Agent({
     id: options.id ?? 'second-brain-assistant',
@@ -143,12 +143,12 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
     tools: mcpServers
       ? []
       : [
-          createSaveMemoryTool({ store, embed }, attachment, trustedTelegramUserId),
-          createSearchMemoryTool({ store, embed }, trustedTelegramUserId),
-          createListMemoriesTool({ store, embed }, trustedTelegramUserId),
-          createGetMemoryTool({ store, embed }, trustedTelegramUserId),
-          createSetReminderTool({ store, embed, scheduleReminder }, trustedChatId ?? '')
-        ]
+        createSaveMemoryTool({ store, embed }, attachment, trustedTelegramUserId),
+        createSearchMemoryTool({ store, embed }, trustedTelegramUserId),
+        createListMemoriesTool({ store, embed }, trustedTelegramUserId),
+        createGetMemoryTool({ store, embed }, trustedTelegramUserId),
+        createSetReminderTool({ store, embed, scheduleReminder }, trustedChatId ?? '', trustedTelegramUserId)
+      ]
   }) as Agent
 }
 
@@ -156,6 +156,8 @@ export type RunAgentResult =
   | { ok: true; reply: string }
   /** Guardrail block — `message` is user-safe and should be shown as-is. */
   | { ok: false; kind: 'blocked'; message: string }
+  /** Model hit output token limit while building tool calls — `message` is user-safe. */
+  | { ok: false; kind: 'too_large'; message: string }
   /** Transient or unexpected failure — `message` is internal detail for logs. */
   | { ok: false; kind: 'error'; message: string }
 
@@ -208,6 +210,28 @@ function looksTransient(message: string): boolean {
   return TRANSIENT_ERROR.test(message)
 }
 
+const OUTPUT_LIMIT_USER_MESSAGE =
+  '😅 Waduh, kebanyakan muatan nih, gak muat diproses sekali jalan! Biar langsung beres, coba pecah jadi beberapa chat lebih singkat ya...'
+
+function isTruncatedToolCallError(err: unknown): boolean {
+  let current: unknown = err
+  for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth++) {
+    if (current instanceof CompletionProviderOutputError && current.kind === 'truncated-tool-call') {
+      return true
+    }
+    if (typeof current === 'object') {
+      const record = current as { code?: unknown; kind?: unknown; cause?: unknown }
+      if (record.code === 'ANVIA_COMPLETION_PROVIDER_OUTPUT' && record.kind === 'truncated-tool-call') {
+        return true
+      }
+      current = record.cause
+    } else {
+      break
+    }
+  }
+  return false
+}
+
 async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Promise<RunAgentResult> {
   try {
     const response = await agent.generate({
@@ -217,7 +241,7 @@ async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Prom
     if (response.type !== 'response') {
       if (response.type === 'blocked') {
         console.log(`[agent] GUARDRAIL BLOCKED stage=${response.stage} reason=${response.reason}`)
-        return { ok: false, kind: 'blocked', message: response.message ?? 'Permintaan diblokir oleh guardrail keamanan.' }
+        return { ok: false, kind: 'blocked', message: response.message ?? '🚧 Eits, pesan ini kena rem sistem keamanan nih. Coba kirim ulang dengan kalimat yang lebih aman ya!' }
       }
       return { ok: false, kind: 'error', message: `Agent outcome: ${response.type}` }
     }
@@ -226,6 +250,10 @@ async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Prom
     }
     return { ok: true, reply: response.text }
   } catch (err) {
+    if (isTruncatedToolCallError(err)) {
+      console.warn(`[agent] OUTPUT LIMIT truncated-tool-call user=${input.telegramUserId}: ${err instanceof Error ? err.message : err}`)
+      return { ok: false, kind: 'too_large', message: OUTPUT_LIMIT_USER_MESSAGE }
+    }
     return { ok: false, kind: 'error', message: err instanceof Error ? err.message : 'Agent failed' }
   }
 }

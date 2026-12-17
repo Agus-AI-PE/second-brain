@@ -193,9 +193,12 @@ function stripMarkdown(text: string): string {
     .replace(/`([^`\n]+)`/g, '$1')
 }
 
+const TRANSIENT_ERROR_REPLY =
+  '😅 Ups, barusan agak kesandung nih jadi pesanmu belum kepproses. Coba kirim ulang sebentar lagi ya!'
+
 async function reply(address: ChannelAddress, message: ChannelMessage): Promise<void> {
   const cleaned = message.text ? stripMarkdown(message.text).trim() : ''
-  const text = cleaned || '⏳ Belum berhasil memproses pesanmu sekarang. Coba kirim ulang sebentar lagi ya.'
+  const text = cleaned || TRANSIENT_ERROR_REPLY
   const parts = channel.splitMessage({ ...message, text })
   for (const part of parts) {
     await sendWithRetry(() => channel.send(address, part))
@@ -209,7 +212,7 @@ async function checkAccess(from: { id: number; username?: string; first_name?: s
   const user = await prisma.user.findUnique({ where: { telegramUserId: BigInt(from.id) } })
   if (user?.accessStatus === 'APPROVED') return true
   if (user?.accessStatus === 'DENIED') {
-    await reply(address, { text: '❌ Akses kamu ditolak admin. Hubungi admin jika ini keliru.' })
+    await reply(address, { text: '🙅‍♂️ Yah, aksesmu masih ditolak admin nih. Kalau merasa ini salah paham, langsung colek admin ya!' })
     return false
   }
   if (!user) {
@@ -224,7 +227,7 @@ async function checkAccess(from: { id: number; username?: string; first_name?: s
     await prisma.accessRequest.create({ data: { userId: created.id, status: 'PENDING' } })
     console.log(`[bot] ACCESS REQUEST created user=${from.id} (${from.username ?? from.first_name ?? 'anon'})`)
   }
-  await reply(address, { text: '🔒 Akses belum aktif. Menunggu persetujuan admin.' })
+  await reply(address, { text: '🔒 Sabar sebentar ya, aksesmu masih antre persetujuan admin nih. Begitu di-ACC, langsung bisa gas!' })
   console.log(`[bot] ACCESS DENIED (pending) user=${from.id}`)
   return false
 }
@@ -280,8 +283,8 @@ async function handleAttachment(
     const agent = await agentFor(chatId, userId, { sourceUrl: archiveUri, sourceType })
     const result = await runAgent(agent, { telegramUserId: userId, chatId, message: prompt, timezone: 'Asia/Jakarta' })
     if (!result.ok) {
-      if (result.kind === 'blocked') {
-        // Guardrail verdict about the caption — show it instead of the generic file error.
+      if (result.kind === 'blocked' || result.kind === 'too_large') {
+        // User-safe feedback (guardrail block or output limit) — show it as-is.
         await reply(address, { text: result.message })
         return
       }
@@ -291,7 +294,7 @@ async function handleAttachment(
     await reply(address, { text: result.reply })
   } catch (err) {
     console.error(`[bot] FILE FAILED user=${userId}: ${err instanceof Error ? err.message : err}`)
-    await reply(address, { text: '❌ Gagal memproses file. Pastikan file valid dan berisi teks yang terbaca.' })
+    await reply(address, { text: '😅 Waduh, filenya gagal dibaca nih! Pastikan filenya gak rusak, ukuran di bawah 20MB, dan teksnya jelas, lalu coba kirim ulang ya.' })
   } finally {
     await teardownRequest()
   }
@@ -316,7 +319,7 @@ async function handleMessage(event: ChannelEvent<TelegramUpdate>, address: Chann
   if (text === '/dashboard') {
     const user = await prisma.user.findUnique({ where: { telegramUserId: BigInt(userId) } })
     if (!user || user.accessStatus !== 'APPROVED') {
-      await reply(address, { text: '🔒 Dashboard hanya untuk user yang sudah disetujui admin.' })
+      await reply(address, { text: '🔒 Eits, dashboard khusus buat user yang sudah di-ACC admin nih. Tunggu persetujuan dulu atau colek admin ya!' })
       return
     }
     const code = await createLoginCode(redis, userId)
@@ -333,7 +336,7 @@ async function handleMessage(event: ChannelEvent<TelegramUpdate>, address: Chann
     if (user?.accessStatus === 'APPROVED') {
       await reply(address, { text: '✅ Akses sudah aktif. Langsung chat saja.' })
     } else if (user?.accessStatus === 'DENIED') {
-      await reply(address, { text: '❌ Akses kamu ditolak admin.' })
+      await reply(address, { text: '🙅‍♂️ Yah, aksesmu ditolak admin nih. Coba hubungi admin langsung kalau perlu dicek lagi ya.' })
     } else {
       if (!user) {
         const created = await prisma.user.create({
@@ -377,7 +380,7 @@ async function handleMessage(event: ChannelEvent<TelegramUpdate>, address: Chann
       await handleAttachment(event, address, target.id, { mime, ext, label, filename })
       return
     }
-    await reply(address, { text: '📄 Format file belum didukung. Yang bisa dibaca: PNG, JPG, WEBP, BMP, GIF, PDF.' })
+    await reply(address, { text: '📄 Wah, format file ini belum bisa aku baca nih! Kirim dalam bentuk PNG, JPG, WEBP, BMP, GIF, atau PDF biar langsung beres ya.' })
     return
   }
 
@@ -392,13 +395,13 @@ async function handleMessage(event: ChannelEvent<TelegramUpdate>, address: Chann
     const result = await runAgent(agent, { telegramUserId: userId, chatId, message: text, timezone: 'Asia/Jakarta' })
     if (!result.ok) {
       console.error(`[bot] TEXT FAILED user=${userId}: ${result.message}`)
-      // Guardrail blocks carry their own user-safe message. Other failures
-      // (already retried in runAgent) shouldn't read as a hard error — the
-      // user just needs to resend, which usually works.
+      // Guardrail blocks and output-limit rejections carry user-safe messages.
+      // Other failures (already retried in runAgent) shouldn't read as a hard
+      // error — the user just needs to resend, which usually works.
       await reply(address, {
-        text: result.kind === 'blocked'
+        text: result.kind === 'blocked' || result.kind === 'too_large'
           ? result.message
-          : '⏳ Belum berhasil memproses pesanmu sekarang. Coba kirim ulang sebentar lagi ya.'
+          : TRANSIENT_ERROR_REPLY
       })
       return
     }
@@ -468,7 +471,7 @@ async function onEvent(event: ChannelEvent<TelegramUpdate>): Promise<void> {
       if (r.accessUpdate) {
         const note = r.accessUpdate.status === 'APPROVED'
           ? '✅ Akses kamu sudah disetujui admin. Selamat menggunakan bot!'
-          : '❌ Permintaan akses kamu ditolak admin.'
+          : '🙅‍♂️ Maaf ya, permintaan aksesmu belum disetujui admin nih. Coba hubungi admin langsung kalau ada yang perlu diklarifikasi.'
         await reply(addressFor(String(r.accessUpdate.userId)), { text: note })
         console.log(`[bot] ACCESS ${r.accessUpdate.status} notified user=${r.accessUpdate.userId}`)
       }

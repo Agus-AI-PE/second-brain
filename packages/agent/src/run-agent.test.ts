@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { CompletionProviderOutputError } from '@anvia/core'
 import type { CompletionModel, CompletionRequest, CompletionResponse } from '@anvia/core'
 import { ConversationMemoryStore } from './conversation-memory.js'
 import { createMemoryAgent, runAgent } from './agent.js'
@@ -46,6 +47,22 @@ describe('runAgent retry + failure kinds', () => {
     const completionSpy = vi.spyOn(model, 'completion')
     const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'hello' })
     expect(result).toEqual({ ok: true, reply: 'ok' })
+    expect(completionSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns user-safe too_large result without runAgent extra retry on truncated-tool-call', async () => {
+    const err = new CompletionProviderOutputError({
+      kind: 'truncated-tool-call',
+      finishReason: 'length'
+    })
+    const model = flakyModel(err, 10)
+    const completionSpy = vi.spyOn(model, 'completion')
+    const result = await runAgent(agentWith(model), { telegramUserId: '123', chatId: '123', message: 'banyak reminder' })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.kind).toBe('too_large')
+    expect(result.message).toMatch(/pecah jadi beberapa chat/i)
+    // Agent-level RETRY_POLICY allows maxAttempts=2; runAgent must NOT add a second outer attempt (would be 4).
     expect(completionSpy).toHaveBeenCalledTimes(2)
   })
 

@@ -8,7 +8,7 @@ export const BASE_INSTRUCTIONS = [
   'If the first search_memory returns no relevant match, try once more with shorter/alternative keywords or call list_memories (with keyword or date filters) before concluding it was not saved.',
   'If a search_memory or list_memories result is truncated and the user needs full details, call get_memory with its memoryId.',
   'When a search result has sourceUrl: if it is an http(s) link, include the link in your reply. If it is an r2:// URI (archived image/PDF), include the r2:// URI verbatim in your reply so the bot can attach the file.',
-  'When the user asks to be reminded about something, call set_reminder with an ISO 8601 datetime including timezone offset.',
+  'When the user asks to be reminded about something, call set_reminder once with the shared message in "text" and all ISO 8601 datetimes (with timezone offset) in "schedules" (use each item\'s optional short "note" for per-date labels instead of repeating "text"). At most 31 schedules fit in one call; if the user asks for more than 31 schedules in a single message, ask them to split the request into smaller batches (e.g. per month) rather than calling set_reminder repeatedly. For multiple reminders, reply with a concise summary (count, date range/dates, time) instead of repeating the full text for every date.',
   'Assume the user\'s timezone is Asia/Jakarta (UTC+7) when they say WIB or give an ambiguous local time.',
   'If intent is unclear, ask one short clarifying question instead of guessing.',
   'Reply in the user\'s language. Be brief.'

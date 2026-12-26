@@ -5,6 +5,7 @@ import { MistralClient } from '@anvia/mistral'
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { createMemoryAgent, runAgent, createCompletionModel, createFallbackCompletionModel, ConversationMemoryStore, reminderQueue } from '@second-brain/agent'
+import type { AttachmentContext } from '@second-brain/agent'
 import type { Agent } from '@anvia/core'
 import { generateCompletion } from '@anvia/core'
 import type { McpServer } from '@anvia/core/mcp'
@@ -20,6 +21,9 @@ import { handleTelegramCallback, handleTelegramText } from './handler.js'
 import { createMcpClient, mcpServerCommand } from './mcp.js'
 import { createLoginCode } from './dashboard-login.js'
 import { resolveFallbackModelConfig } from './model-config.js'
+import { TelegramClient } from './telegram.js'
+import { createAdminAlertNotifier, runAttachmentPipeline, userMessageForAttachmentError } from './attachment-pipeline.js'
+import { deliverReplyWithArchivedFiles } from './recall-media.js'
 
 const connectionString = process.env.DATABASE_URL
 if (!connectionString) throw new Error('DATABASE_URL is required')
@@ -86,7 +90,7 @@ const mcpGroups: McpClientGroup[] = []
  * (PRD: standardized storage layer). Context (userId/chatId/attachment)
  * travels via the stdio child env — the LLM never sees or chooses these.
  */
-async function agentFor(chatId: string, telegramUserId: string, attachment?: { sourceUrl: string; sourceType: string }): Promise<Agent> {
+async function agentFor(chatId: string, telegramUserId: string, attachment?: AttachmentContext): Promise<Agent> {
   const mcpClient = createMcpClient({ telegramUserId, chatId, attachment })
   let mcpServers: readonly McpServer[] | undefined
   try {
@@ -134,12 +138,6 @@ async function presignR2(uri: string, expiresSeconds = 3600): Promise<string | n
   }
 }
 
-/** Find the archived file link for a saved memory (r2:// URI) from Postgres. */
-async function fileUrlForMemory(memoryId: string): Promise<string | null> {
-  const m = await prisma.memory.findUnique({ where: { id: memoryId }, select: { sourceUrl: true } })
-  return m?.sourceUrl ?? null
-}
-
 const ocr = new MistralClient({ apiKey: mistralApiKey }).ocrModel({
   modelId: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest'
 })
@@ -154,9 +152,25 @@ const r2 = new S3Client({
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 
-// --- Channel adapter (Anvia) ---
+// --- Channel adapter (Anvia) + direct Telegram media helper ---
 const channel = createBot({ token, onEvent: async () => {} })
+const tgClient = new TelegramClient(token)
 const addressFor = (chatId: string): ChannelAddress => ({ platform: 'telegram', conversationId: chatId })
+const notifyAdmin = createAdminAlertNotifier(async (text) => {
+  await reply(addressFor(adminTelegramId), { text })
+})
+
+async function deliverReply(address: ChannelAddress, userId: string, replyText: string): Promise<void> {
+  await deliverReplyWithArchivedFiles(
+    {
+      findAttachment: (uid, sourceUrl) => store.findAttachmentBySourceUrl({ telegramUserId: uid, sourceUrl }),
+      presignR2: (uri) => presignR2(uri),
+      sendText: (addr, text) => reply(addr, { text }),
+      sendMediaByFileId: (chatId, fileId, kind) => tgClient.sendMediaByFileId(chatId, fileId, kind)
+    },
+    { address, userId, replyText }
+  )
+}
 
 /** Telegram message behind a normalized event (message/command share `raw.message`). */
 function eventMessage(event: ChannelEvent<TelegramUpdate>): { text?: string; caption?: string; attachments?: ReadonlyArray<{ id: string; type: string; mediaType: string; filename?: string; size?: number }> } | null {
@@ -232,7 +246,7 @@ async function checkAccess(from: { id: number; username?: string; first_name?: s
   return false
 }
 
-// --- Attachment pipeline: Telegram → R2 → Mistral OCR → agent ---
+// --- Attachment pipeline: Telegram → OCR → R2 → agent (degraded fallback with caption) ---
 async function downloadFile(fileId: string): Promise<Uint8Array> {
   const data = await channel.loadAttachment({ type: 'message', id: '', platform: 'telegram', conversation: { id: '', kind: 'direct' }, sender: { id: '', bot: false }, text: '', attachments: [], mentionedBot: false, raw: {} as TelegramUpdate }, { id: fileId, type: 'file', mediaType: 'application/octet-stream' })
   const buf = new Uint8Array(Buffer.from(data.type === 'data' ? data.data : '', 'base64'))
@@ -252,49 +266,42 @@ async function handleAttachment(
   console.log(`[bot] FILE (${opts.label}) user=${userId} file=${fileId.slice(0, 20)}... caption="${caption?.slice(0, 50) ?? ''}"`)
   await reply(address, { text: `📎 ${opts.label} diterima. Sedang dibaca...` })
   try {
-    const bytes = await downloadFile(fileId)
-    console.log(`[bot] FILE downloaded ${bytes.length} bytes`)
-    const key = `telegram/${new Date().toISOString().slice(0, 10)}/${fileId}${opts.ext}`
-    await r2.send(new PutObjectCommand({
-      Bucket: process.env.R2_BUCKET,
-      Key: key,
-      Body: bytes,
-      ContentType: opts.mime
-    }))
-    console.log(`[bot] FILE archived r2://${process.env.R2_BUCKET}/${key}`)
-
-    const ocrResult = await ocr.ocr({
-      source: { type: 'bytes', data: bytes, filename: `tg-${fileId}${opts.ext}` }
-    })
-    const text = ocrResult.markdown
-    console.log(`[bot] FILE OCR done (${text.length} chars)`)
-
-    // Caption = user intent for this file. The agent decides: save as-is,
-    // save with context, or search using the caption as the query.
-    const prompt = [
-      `Pengguna mengirim ${opts.label} dengan caption.`,
-      'Caption adalah maksud pengguna: bisa perintah simpan, perintah cari, atau konteks tambahan.',
-      `Caption: "${caption}"`,
-      `Isi OCR file:\n${text.slice(0, 4000)}`
-    ].join('\n\n')
-
-    const archiveUri = `r2://${process.env.R2_BUCKET}/${key}`
-    const sourceType = opts.mime === 'application/pdf' ? 'pdf' : opts.mime.startsWith('image/') ? 'photo' : 'document'
-    const agent = await agentFor(chatId, userId, { sourceUrl: archiveUri, sourceType })
-    const result = await runAgent(agent, { telegramUserId: userId, chatId, message: prompt, timezone: 'Asia/Jakarta' })
-    if (!result.ok) {
-      if (result.kind === 'blocked' || result.kind === 'too_large') {
-        // User-safe feedback (guardrail block or output limit) — show it as-is.
-        await reply(address, { text: result.message })
-        return
-      }
-      throw new Error(result.message)
+    const result = await runAttachmentPipeline(
+      {
+        downloadFile,
+        runOcr: async (bytes, filename) => {
+          const ocrResult = await ocr.ocr({
+            source: { type: 'bytes', data: bytes, filename }
+          })
+          return { markdown: ocrResult.markdown, mistralFileId: ocrResult.uploadedFile?.id ?? null }
+        },
+        uploadToR2: async (key, bytes, contentType) => {
+          await r2.send(new PutObjectCommand({
+            Bucket: process.env.R2_BUCKET,
+            Key: key,
+            Body: bytes,
+            ContentType: contentType
+          }))
+          return `r2://${process.env.R2_BUCKET}/${key}`
+        },
+        runAgent: async ({ chatId: targetChatId, userId: targetUserId, prompt, attachment }) => {
+          const agent = await agentFor(targetChatId, targetUserId, attachment)
+          return runAgent(agent, { telegramUserId: targetUserId, chatId: targetChatId, message: prompt, timezone: 'Asia/Jakarta' })
+        },
+        notifyAdmin,
+        pipelineObserver: lens.enabled ? lens.pipelineObserver({ captureMode: 'full' }) : undefined
+      },
+      { userId, chatId, fileId, mime: opts.mime, ext: opts.ext, label: opts.label, filename: opts.filename, caption }
+    )
+    console.log(`[bot] FILE reply user=${userId} status=${result.status} degraded=${result.degraded}: "${result.reply.slice(0, 60)}"`)
+    if (result.status === 'ok') {
+      await deliverReply(address, userId, result.reply)
+    } else {
+      await reply(address, { text: result.reply })
     }
-    console.log(`[bot] FILE reply user=${userId}: "${result.reply.slice(0, 60)}"`)
-    await reply(address, { text: result.reply })
   } catch (err) {
     console.error(`[bot] FILE FAILED user=${userId}: ${err instanceof Error ? err.message : err}`)
-    await reply(address, { text: '😅 Waduh, filenya gagal dibaca nih! Pastikan filenya gak rusak, ukuran di bawah 20MB, dan teksnya jelas, lalu coba kirim ulang ya.' })
+    await reply(address, { text: userMessageForAttachmentError(err, TRANSIENT_ERROR_REPLY) })
   } finally {
     await teardownRequest()
   }
@@ -407,28 +414,9 @@ async function handleMessage(event: ChannelEvent<TelegramUpdate>, address: Chann
     }
     console.log(`[bot] TEXT reply user=${userId}: "${result.reply.slice(0, 60)}"`)
 
-    // Archived files (r2://): swap the internal URI for a short download link.
-    // Neither the r2:// URI nor the long SigV4 URL is shown to the user.
-    const r2Uris = [...result.reply.matchAll(/r2:\/\/[^\s)\]]+/g)].map((m) => m[0])
-    if (r2Uris.length === 0) {
-      await reply(address, { text: result.reply })
-      return
-    }
-
-    const files = await Promise.all(
-      r2Uris.slice(0, 3).map(async (uri) => {
-        const filename = uri.slice(uri.lastIndexOf('/') + 1)
-        return { uri, filename, url: await presignR2(uri) }
-      })
-    )
-    let cleanReply = result.reply
-    for (const f of files) cleanReply = cleanReply.replace(f.uri, '')
-    cleanReply = cleanReply.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-
-    const links = files.filter((f) => f.url).map((f) => `📄 ${f.filename} — ${f.url}`)
-    if (links.length > 0) cleanReply = `${cleanReply}\n\n${links.join('\n')}`
-    console.log(`[bot] FILE link(s) returned chat=${chatId} (${files.length})`)
-    await reply(address, { text: cleanReply })
+    // Archived files (r2://): send inline Telegram media when telegramFileId is
+    // stored, falling back to a short-lived presigned R2 link.
+    await deliverReply(address, userId, result.reply)
   } finally {
     clearInterval(typingTimer)
     await teardownRequest()

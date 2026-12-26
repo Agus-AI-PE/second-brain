@@ -11,7 +11,7 @@ import { createGetMemoryTool } from './tools/get-memory.js'
 import { createSetReminderTool } from './tools/set-reminder.js'
 import { BASE_INSTRUCTIONS } from './prompts/base-instructions.js'
 import { createMemoryGuardrailPolicy } from './guardrails.js'
-import type { ToolDeps } from './types.js'
+import type { AttachmentContext, ToolDeps } from './types.js'
 
 export type CreateAgentOptions = ToolDeps & {
   model: CompletionModel
@@ -40,7 +40,7 @@ export type CreateAgentOptions = ToolDeps & {
    * When set, save_memory automatically attaches sourceUrl + file link; the LLM
    * cannot fabricate or omit it.
    */
-  attachment?: { sourceUrl: string; sourceType: string }
+  attachment?: AttachmentContext
   /**
    * MCP servers exposing save_memory/search_memory/set_reminder. When set,
    * in-process tools are replaced by MCP server tools (PRD: standardized

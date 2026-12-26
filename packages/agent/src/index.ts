@@ -4,6 +4,7 @@ import { detectIntent, isExplicitSave } from './intent.js'
 import { parseReminderTime } from './reminder.js'
 
 export type {
+  AttachmentContext,
   MemoryRecord,
   MemorySearchInput,
   MemorySearchHit,

@@ -45,6 +45,17 @@ export type MemoryListResult = {
 }
 
 /**
+ * Host-bound attachment metadata linked to a saved memory.
+ * Never supplied or overridden by the LLM.
+ */
+export type AttachmentContext = {
+  sourceUrl: string
+  sourceType: string
+  telegramFileId?: string
+  mistralFileId?: string | null
+}
+
+/**
  * Storage contract the host application implements.
  * The agent package owns no database client.
  */
@@ -55,6 +66,8 @@ export interface MemoryStore {
     content: string
     sourceType: string
     sourceUrl: string | null
+    telegramFileId?: string | null
+    mistralFileId?: string | null
   }): Promise<MemoryRecord>
   searchVectors(input: MemorySearchInput): Promise<MemorySearchHit[]>
   listMemories(input: MemoryListInput): Promise<MemoryListResult>

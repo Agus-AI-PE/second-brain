@@ -70,6 +70,21 @@ export class TelegramClient {
     })
   }
 
+  async sendMediaByFileId(
+    chatId: number | string,
+    fileId: string,
+    kind: 'photo' | 'document',
+    caption?: string
+  ): Promise<void> {
+    const method = kind === 'photo' ? 'sendPhoto' : 'sendDocument'
+    const field = kind === 'photo' ? 'photo' : 'document'
+    await this.call(method, {
+      chat_id: chatId,
+      [field]: fileId,
+      ...(caption ? { caption } : {})
+    })
+  }
+
   async answerCallbackQuery(callbackQueryId: string): Promise<void> {
     await this.call('answerCallbackQuery', { callback_query_id: callbackQueryId })
   }

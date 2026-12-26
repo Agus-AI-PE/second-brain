@@ -46,9 +46,9 @@ Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dok
 
 1. User kirim note/URL/foto/dokumen ke bot Telegram.
 2. Access control: user baru `PENDING`; admin approve/deny via inline button bot atau `/dashboard`. Inline actions dibatasi validasi `@anvia/channel`: ID unik, maks 5, array kosong tidak boleh — lihat `bugs/0005`.
-3. Bot persist row `Memory` dan enqueue job embedding (frasa eksplisit "simpan"/"remember this", atau intent hasil klasifikasi agent). URL disave → scrape server-side.
-4. Worker: download file Telegram → Mistral OCR → arsip R2 → chunking dokumen panjang → embed OpenRouter → upsert vektor Qdrant → catat `embeddingStatus`/`embeddingModel` di Postgres.
-5. Search: bot jalankan hybrid search (Qdrant semantic + Postgres lexical/FTS digabung RRF) dengan filter `userId` + opsional `createdAfter`/`createdBefore`/`sourceType`; tersedia juga `list_memories` (kronologis/tanggal) dan `get_memory` (teks penuh). Agent menjawab dari hasil dalam bahasa user.
+3. Bot persist row `Memory` dan enqueue job embedding (frasa eksplisit "simpan"/"remember this", atau intent hasil klasifikasi agent). URL disave → scrape server-side. Untuk attachment Telegram (foto/gambar/PDF), bot menjalankan pipeline terobservasi Lens (`pipelineObserver`): **download → Mistral OCR → arsip R2 → agent** (dengan retry hanya untuk error transient, klasifikasi error provider, serta alert admin ter-cooldown untuk error `401`/`402`). Bila OCR gagal tetapi user menulis caption, bot tetap masuk degraded fallback (arsip R2 + `telegramFileId` + caption dikirim ke agent agar catatan tidak hilang); bila tanpa caption, pipeline berhenti sebelum upload R2 sehingga tidak meninggalkan orphan file.
+4. Worker: download file Telegram → Mistral OCR → arsip R2 → chunking dokumen panjang → embed OpenRouter → upsert vektor Qdrant → catat `embeddingStatus`/`embeddingModel` di Postgres. Untuk memori hasil degraded fallback (`mistralFileId: null`, `sourceUrl: r2://...`), jalankan `pnpm --dir apps/api run backfill-ocr` setelah OCR pulih.
+5. Search: bot jalankan hybrid search (Qdrant semantic + Postgres lexical/FTS digabung RRF) dengan filter `userId` + opsional `createdAfter`/`createdBefore`/`sourceType`; tersedia juga `list_memories` (kronologis/tanggal) dan `get_memory` (teks penuh). Agent menjawab dari hasil dalam bahasa user. Saat balasan menyebut `r2://...`, bot mengirim media inline di Telegram lewat `telegramFileId` (fallback otomatis ke presigned URL R2 bila `telegramFileId` tidak ada atau gagal).
 6. Reminder: tool `set_reminder` menerima schema unified (`text` bersama + array `schedules` berisi `remindAt` & opsional `note` per tanggal, maks 31 jadwal/panggilan, validate-all-before-write + dedup) lalu menjadwalkan delayed job BullMQ; `reminder-worker` kirim via Telegram, sweep menutup gap job telat (idempoten PENDING→SENDING→SENT) — lihat `decision/0005`.
 7. Tools yang sama diekspos via MCP untuk client eksternal (per-request spawn, context via env) — lihat `decision/0003`.
 
@@ -66,6 +66,7 @@ Second Brain: personal knowledge system lewat Telegram bot. Catatan/URL/foto/dok
 | REST API + dashboard | `pnpm --dir apps/api run dev` | :3000 |
 | Embed worker | `pnpm --dir apps/api run worker` | queue `embedding` |
 | Reindex / backfill | `pnpm --dir apps/api run reindex` | re-embed stale/unindexed (`--dry-run`, `--all`, `--direct`) |
+| Backfill OCR | `pnpm --dir apps/api run backfill-ocr` | OCR ulang memori arsip R2 yang `mistralFileId: null` (`--dry-run`, `--direct`, `--user`, `--limit`) |
 | Telegram bot | `pnpm --dir apps/platform run dev` | long-polling |
 | Reminder worker | `pnpm --dir apps/platform run reminder-worker` | queue `send-reminder` + sweep 60s |
 | Infra | `docker compose up -d` | Postgres 5432, Redis 6379, Qdrant 6333 |

@@ -27,6 +27,8 @@ const TELEGRAM_USER_ID = process.env.SB_TELEGRAM_USER_ID ?? ''
 const CHAT_ID = process.env.SB_CHAT_ID ?? ''
 const ATTACHMENT_SOURCE_URL = process.env.SB_ATTACHMENT_SOURCE_URL ?? ''
 const ATTACHMENT_SOURCE_TYPE = process.env.SB_ATTACHMENT_SOURCE_TYPE ?? ''
+const ATTACHMENT_TELEGRAM_FILE_ID = process.env.SB_ATTACHMENT_TELEGRAM_FILE_ID ?? ''
+const ATTACHMENT_MISTRAL_FILE_ID = process.env.SB_ATTACHMENT_MISTRAL_FILE_ID ?? ''
 
 type Deps = { store: MemoryStore; scheduleReminder?: ScheduleReminderFn }
 
@@ -49,7 +51,9 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
         telegramUserId: TELEGRAM_USER_ID,
         content: content.slice(0, 100_000),
         sourceType,
-        sourceUrl
+        sourceUrl,
+        telegramFileId: ATTACHMENT_TELEGRAM_FILE_ID || null,
+        mistralFileId: ATTACHMENT_MISTRAL_FILE_ID || null
       })
       console.log(`[mcp-server] save_memory OK memory=${memory.id} user=${TELEGRAM_USER_ID} type=${sourceType}`)
       const output = { memoryId: memory.id, queued: true }

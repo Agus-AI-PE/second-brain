@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { McpClient } from '@anvia/mcp'
+import type { AttachmentContext } from '@second-brain/agent'
 
 /** Directory of this source file: apps/platform/src/ */
 const HERE = fileURLToPath(new URL('.', import.meta.url))
@@ -13,7 +14,7 @@ const HERE = fileURLToPath(new URL('.', import.meta.url))
 export function createMcpClient(input: {
   telegramUserId: string
   chatId: string
-  attachment?: { sourceUrl: string; sourceType: string }
+  attachment?: AttachmentContext
 }): McpClient {
   // stdio transport REPLACES the child environment, so inherit the parent's
   // (DATABASE_URL, EMBED_URL, ...) and layer the trusted SB_* context on top.
@@ -22,7 +23,16 @@ export function createMcpClient(input: {
     SB_TELEGRAM_USER_ID: input.telegramUserId,
     SB_CHAT_ID: input.chatId,
     ...(input.attachment
-      ? { SB_ATTACHMENT_SOURCE_URL: input.attachment.sourceUrl, SB_ATTACHMENT_SOURCE_TYPE: input.attachment.sourceType }
+      ? {
+          SB_ATTACHMENT_SOURCE_URL: input.attachment.sourceUrl,
+          SB_ATTACHMENT_SOURCE_TYPE: input.attachment.sourceType,
+          ...(input.attachment.telegramFileId
+            ? { SB_ATTACHMENT_TELEGRAM_FILE_ID: input.attachment.telegramFileId }
+            : {}),
+          ...(input.attachment.mistralFileId
+            ? { SB_ATTACHMENT_MISTRAL_FILE_ID: input.attachment.mistralFileId }
+            : {})
+        }
       : {})
   }
   const { command, args } = mcpServerCommand()

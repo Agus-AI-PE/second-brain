@@ -52,6 +52,8 @@ export class PrismaMemoryStore implements MemoryStore {
     content: string
     sourceType: string
     sourceUrl: string | null
+    telegramFileId?: string | null
+    mistralFileId?: string | null
   }) {
     const user = await this.prisma.user.upsert({
       where: { telegramUserId: BigInt(input.telegramUserId) },
@@ -63,7 +65,9 @@ export class PrismaMemoryStore implements MemoryStore {
         userId: user.id,
         content: input.content,
         sourceType: input.sourceType,
-        sourceUrl: input.sourceUrl
+        sourceUrl: input.sourceUrl,
+        telegramFileId: input.telegramFileId ?? null,
+        mistralFileId: input.mistralFileId ?? null
       }
     })
     await this.embeddingQueue.add('embed', { memoryId: memory.id })
@@ -75,6 +79,19 @@ export class PrismaMemoryStore implements MemoryStore {
       sourceUrl: memory.sourceUrl,
       createdAt: memory.createdAt
     }
+  }
+
+  async findAttachmentBySourceUrl(input: {
+    telegramUserId: string
+    sourceUrl: string
+  }): Promise<{ sourceType: string; telegramFileId: string | null } | null> {
+    const user = await this.resolveUserByTelegramId(input.telegramUserId)
+    if (!user) return null
+    return this.prisma.memory.findFirst({
+      where: { userId: user.id, sourceUrl: input.sourceUrl },
+      orderBy: { createdAt: 'desc' },
+      select: { sourceType: true, telegramFileId: true }
+    })
   }
 
   private async searchLexical(

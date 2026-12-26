@@ -1,6 +1,6 @@
 import { createTool } from '@anvia/core'
 import { z } from 'zod'
-import type { ToolDeps } from '../types.js'
+import type { AttachmentContext, ToolDeps } from '../types.js'
 
 /**
  * attachment is host-bound (archived Telegram file) — when present the memory
@@ -8,7 +8,7 @@ import type { ToolDeps } from '../types.js'
  */
 export function createSaveMemoryTool(
   { store }: ToolDeps,
-  attachment?: { sourceUrl: string; sourceType: string },
+  attachment?: AttachmentContext,
   trustedTelegramUserId?: string
 ) {
   return createTool({
@@ -32,7 +32,9 @@ export function createSaveMemoryTool(
         telegramUserId: boundUserId,
         content: content.slice(0, 100_000),
         sourceType,
-        sourceUrl
+        sourceUrl,
+        telegramFileId: attachment?.telegramFileId ?? null,
+        mistralFileId: attachment?.mistralFileId ?? null
       })
       console.log(`[tool] save_memory OK memory=${memory.id} user=${boundUserId} type=${sourceType}${sourceUrl ? ' src=linked' : ''}`)
       return { memoryId: memory.id, queued: true }

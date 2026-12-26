@@ -140,7 +140,7 @@ export type AttachmentPipelineResult = {
 
 export type AttachmentPipelineDeps = {
   downloadFile: (fileId: string) => Promise<Uint8Array>
-  runOcr: (bytes: Uint8Array, filename: string) => Promise<{ markdown: string; mistralFileId: string | null }>
+  runOcr: (bytes: Uint8Array, filename: string, mime: string) => Promise<{ markdown: string; mistralFileId: string | null }>
   uploadToR2: (key: string, bytes: Uint8Array, contentType: string) => Promise<string>
   runAgent: (args: {
     chatId: string
@@ -175,8 +175,17 @@ function buildAttachmentPrompt(params: {
   caption: string
   ocrText: string
   ocrDegraded: ClassifiedError | null
+  ocrUnsupportedPdf: boolean
 }): string {
-  const { label, caption, ocrText, ocrDegraded } = params
+  const { label, caption, ocrText, ocrDegraded, ocrUnsupportedPdf } = params
+  if (ocrUnsupportedPdf) {
+    return [
+      `Pengguna mengirim ${label} dengan caption, tetapi pembacaan teks otomatis (OCR) untuk file PDF belum diaktifkan saat ini.`,
+      'File PDF asli sudah diarsipkan ke R2 dan akan otomatis tertaut ketika kamu memanggil save_memory.',
+      'Caption adalah maksud pengguna (simpan, cari, atau konteks tambahan). Jika pengguna meminta menyimpan, panggil save_memory dengan isi caption/konteks tersebut dan sampaikan dengan jujur bahwa PDF serta catatannya sudah tersimpan tetapi ekstraksi teks otomatis untuk PDF belum aktif saat ini.',
+      `Caption: "${caption}"`
+    ].join('\n\n')
+  }
   if (ocrDegraded) {
     return [
       `Pengguna mengirim ${label} dengan caption, tetapi layanan OCR sedang gagal sementara sehingga teks di dalam gambar/dokumen belum bisa diekstrak.`,
@@ -210,6 +219,7 @@ export async function runAttachmentPipeline(
   let ocrText = ''
   let mistralFileId: string | null = null
   let ocrDegraded: ClassifiedError | null = null
+  let ocrUnsupportedPdf = false
   let archiveUri = ''
 
   const pipeline = new Pipeline({
@@ -238,12 +248,20 @@ export async function runAttachmentPipeline(
     })
     .step({
       id: 'ocr',
-      name: 'Mistral OCR',
+      name: 'Vision OCR',
       run: async () => {
+        if (input.mime === 'application/pdf') {
+          if (caption.length > 0) {
+            ocrUnsupportedPdf = true
+            console.warn('[bot] FILE PDF OCR skipped (degraded save with caption)')
+            return { status: 'unsupported_degraded' as const, reason: 'pdf_ocr_disabled' }
+          }
+          throw new AttachmentStageError('ocr', { kind: 'bad_input', message: 'PDF_OCR_UNSUPPORTED' })
+        }
         try {
           const ocrResult = await retryTransient(
-            () => deps.runOcr(bytes!, `tg-${input.fileId}${input.ext}`),
-            { label: 'mistral ocr', delaysMs: deps.retryDelaysMs }
+            () => deps.runOcr(bytes!, `tg-${input.fileId}${input.ext}`, input.mime),
+            { label: 'vision ocr', delaysMs: deps.retryDelaysMs }
           )
           ocrText = ocrResult.markdown
           mistralFileId = ocrResult.mistralFileId
@@ -290,7 +308,8 @@ export async function runAttachmentPipeline(
           label: input.label,
           caption,
           ocrText,
-          ocrDegraded
+          ocrDegraded,
+          ocrUnsupportedPdf
         })
         const result = await deps.runAgent({
           chatId: input.chatId,
@@ -308,7 +327,7 @@ export async function runAttachmentPipeline(
             return {
               status: result.kind,
               reply: result.message,
-              degraded: ocrDegraded !== null
+              degraded: ocrDegraded !== null || ocrUnsupportedPdf
             }
           }
           throw new AttachmentStageError(
@@ -320,7 +339,7 @@ export async function runAttachmentPipeline(
         return {
           status: 'ok' as const,
           reply: result.reply,
-          degraded: ocrDegraded !== null
+          degraded: ocrDegraded !== null || ocrUnsupportedPdf
         }
       }
     })
@@ -355,6 +374,9 @@ export function userMessageForAttachmentError(err: unknown, transientFallbackRep
   if (err instanceof AttachmentStageError) {
     if (err.stage === 'agent') return transientFallbackReply
     if (err.stage === 'ocr') {
+      if (err.classified.message === 'PDF_OCR_UNSUPPORTED') {
+        return '📄 Saat ini pembacaan teks otomatis (OCR) baru mendukung gambar/screenshot ya. Kalau mau simpan PDF ini, kirim ulang sambil tambahkan caption singkat biar tetap tersimpan!'
+      }
       if (err.classified.kind === 'auth_billing') {
         return '😅 Layanan pembaca teks (OCR) sedang bermasalah nih, jadi gambarnya belum bisa dibaca otomatis. Coba kirim ulang sambil kasih caption biar tetap tersimpan ya!'
       }

@@ -1,6 +1,5 @@
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from './generated/prisma/index.js'
-import { MistralClient } from '@anvia/mistral'
 import { Worker, type Job } from 'bullmq'
 import { Redis } from 'ioredis'
 import { execFile } from 'node:child_process'
@@ -9,6 +8,7 @@ import { upsertMemoryChunks } from './vector.js'
 import { archiveToR2 } from './r2.js'
 import { embedTexts, EMBED_MODEL, EMBED_DIM } from './embed.js'
 import { chunkMemoryContent } from './chunk.js'
+import { extractImageText, resolveOcrConfig } from './ocr.js'
 
 const runCurl = promisify(execFile)
 
@@ -16,15 +16,12 @@ const connectionString = process.env.DATABASE_URL
 if (!connectionString) throw new Error('DATABASE_URL is required')
 const redisUrl = process.env.REDIS_URL
 if (!redisUrl) throw new Error('REDIS_URL is required')
-const mistralApiKey = process.env.MISTRAL_API_KEY
-if (!mistralApiKey) throw new Error('MISTRAL_API_KEY is required')
+const ocrConfig = resolveOcrConfig(process.env)
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN
 if (!telegramToken) throw new Error('TELEGRAM_BOT_TOKEN is required')
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
 const connection = new Redis(redisUrl, { maxRetriesPerRequest: null })
-const mistral = new MistralClient({ apiKey: mistralApiKey })
-const ocr = mistral.ocrModel({ modelId: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest' })
 const MAX_RETRIES = 5
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 
@@ -44,22 +41,19 @@ async function downloadTelegramFile(fileId: string): Promise<Uint8Array> {
   return new Uint8Array(fileRaw.stdout)
 }
 
-// File → R2 archive → Mistral OCR (upload) → markdown
+// File → Vision OCR → R2 archive → markdown
 async function ocrTelegramFile(fileId: string): Promise<{ text: string; mistralFileId: string | null; archiveUrl: string }> {
   console.log(`[photo] downloading from Telegram: ${fileId.slice(0, 20)}...`)
   const bytes = await downloadTelegramFile(fileId)
-  console.log(`[photo] downloaded ${bytes.length} bytes, archiving to R2...`)
+  console.log(`[photo] downloaded ${bytes.length} bytes, running Vision OCR (${ocrConfig.model})...`)
+  const result = await extractImageText({ bytes, mime: 'image/jpeg', config: ocrConfig })
+  console.log(`[photo] OCR done (${result.markdown.length} chars), archiving to R2...`)
   const key = `telegram/${new Date().toISOString().slice(0, 10)}/${fileId}.jpg`
   const archiveUrl = await archiveToR2(key, bytes, 'image/jpeg')
   console.log(`[photo] archived: ${archiveUrl}`)
-  console.log('[photo] running Mistral OCR...')
-  const result = await ocr.ocr({
-    source: { type: 'bytes', data: bytes, filename: `tg-${fileId}.jpg` }
-  })
-  console.log(`[photo] OCR done (${result.markdown.length} chars)`)
   return {
     text: result.markdown,
-    mistralFileId: result.uploadedFile?.id ?? null,
+    mistralFileId: result.ocrRef,
     archiveUrl
   }
 }
@@ -140,7 +134,7 @@ worker.on('failed', (job, err) => {
 })
 worker.on('error', (err) => console.error('worker error:', err.message))
 
-console.log(`Embedding worker started on ${redisUrl}, model=${EMBED_MODEL} (dim=${EMBED_DIM}), ocr=mistral-ocr`)
+console.log(`Embedding worker started on ${redisUrl}, model=${EMBED_MODEL} (dim=${EMBED_DIM}), ocr=${ocrConfig.model} (${ocrConfig.baseUrl})`)
 
 // Non-fatal startup drift check: surface stale/unindexed memories when EMBED_MODEL changes.
 void prisma.memory.count({

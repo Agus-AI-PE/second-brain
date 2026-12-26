@@ -1,11 +1,11 @@
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from './generated/prisma/index.js'
-import { MistralClient } from '@anvia/mistral'
 import { Queue } from 'bullmq'
 import { Redis } from 'ioredis'
 import { pathToFileURL } from 'node:url'
-import { downloadFromR2 } from './r2.js'
+import { downloadFromR2, parseR2Uri } from './r2.js'
 import { chunkMemoryContent } from './chunk.js'
+import { extractImageText, isSupportedVisionMime, mimeFromFilename, resolveOcrConfig } from './ocr.js'
 
 type BackfillArgs = {
   dryRun: boolean
@@ -44,7 +44,7 @@ function parseArgs(argv: readonly string[]): BackfillArgs {
   const args: BackfillArgs = {
     dryRun: false,
     direct: false,
-    delayMs: 500
+    delayMs: 1500
   }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
@@ -61,8 +61,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   const connectionString = process.env.DATABASE_URL
   if (!connectionString) throw new Error('DATABASE_URL is required')
-  const mistralApiKey = process.env.MISTRAL_API_KEY
-  if (!args.dryRun && !mistralApiKey) throw new Error('MISTRAL_API_KEY is required unless --dry-run is used')
+  const ocrConfig = args.dryRun ? null : resolveOcrConfig(process.env)
   const redisUrl = process.env.REDIS_URL
   if (!args.direct && !args.dryRun && !redisUrl) {
     throw new Error('REDIS_URL is required unless --dry-run or --direct is used')
@@ -73,11 +72,6 @@ async function main(): Promise<void> {
     ? new Redis(redisUrl, { maxRetriesPerRequest: null })
     : null
   const queue = redis ? new Queue<{ memoryId: string }>('embedding', { connection: redis }) : null
-  const ocr = mistralApiKey
-    ? new MistralClient({ apiKey: mistralApiKey }).ocrModel({
-        modelId: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest'
-      })
-    : null
 
   try {
     let userIdFilter: string | undefined
@@ -130,13 +124,18 @@ async function main(): Promise<void> {
     let failed = 0
     for (let i = 0; i < targets.length; i++) {
       const m = targets[i]!
+      const parsedUri = parseR2Uri(m.sourceUrl!)
+      const mime = parsedUri ? mimeFromFilename(parsedUri.filename) : null
+      if (!mime || !isSupportedVisionMime(mime)) {
+        skipped++
+        console.log(`[backfill-ocr] (${i + 1}/${targets.length}) SKIP unsupported mime (${mime ?? 'unknown'}) memory=${m.id}`)
+        continue
+      }
       try {
-        const { bytes, filename } = await downloadFromR2(m.sourceUrl!)
-        const result = await ocr!.ocr({
-          source: { type: 'bytes', data: bytes, filename }
-        })
+        const { bytes } = await downloadFromR2(m.sourceUrl!)
+        const result = await extractImageText({ bytes, mime, config: ocrConfig! })
         const merged = mergeOcrContent(m.content, result.markdown)
-        const mistralFileId = result.uploadedFile?.id ?? 'backfilled'
+        const mistralFileId = result.ocrRef
         if (!merged.trim()) {
           skipped++
           await prisma.memory.update({

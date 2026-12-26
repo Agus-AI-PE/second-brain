@@ -277,4 +277,56 @@ describe('runAttachmentPipeline', () => {
     )
     expect(tooLarge).toMatchObject({ status: 'too_large', reply: 'Terlalu panjang' })
   })
+
+  it('skips Vision OCR for PDF with caption and saves via degraded fallback without alerting admin', async () => {
+    const runOcr = vi.fn()
+    const notifyAdmin = vi.fn(async () => {})
+    const uploadToR2 = vi.fn(async (key) => `r2://bucket/${key}`)
+    const runAgent = vi.fn(async () => ({ ok: true as const, reply: 'PDF dan catatan tersimpan.' }))
+
+    const result = await runAttachmentPipeline(
+      makeDeps({ runOcr, notifyAdmin, uploadToR2, runAgent }),
+      { ...BASE_INPUT, mime: 'application/pdf', ext: '.pdf', label: 'PDF', filename: 'dokumen.pdf', caption: 'Kontrak sewa' }
+    )
+
+    expect(result).toMatchObject({ status: 'ok', degraded: true })
+    expect(runOcr).not.toHaveBeenCalled()
+    expect(notifyAdmin).not.toHaveBeenCalled()
+    expect(uploadToR2).toHaveBeenCalledTimes(1)
+    expect(runAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: expect.stringContaining('PDF belum diaktifkan'),
+        attachment: {
+          sourceUrl: 'r2://bucket/telegram/2026-12-26/AgACAgUAAxkBAAIH.pdf',
+          sourceType: 'pdf',
+          telegramFileId: 'AgACAgUAAxkBAAIH',
+          mistralFileId: null
+        }
+      })
+    )
+  })
+
+  it('aborts before R2 upload for PDF without caption and returns helpful PDF hint', async () => {
+    const runOcr = vi.fn()
+    const notifyAdmin = vi.fn(async () => {})
+    const uploadToR2 = vi.fn()
+
+    let caught: unknown
+    try {
+      await runAttachmentPipeline(
+        makeDeps({ runOcr, notifyAdmin, uploadToR2 }),
+        { ...BASE_INPUT, mime: 'application/pdf', ext: '.pdf', label: 'PDF', filename: 'dokumen.pdf', caption: undefined }
+      )
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(AttachmentStageError)
+    expect((caught as AttachmentStageError).stage).toBe('ocr')
+    expect((caught as AttachmentStageError).classified.kind).toBe('bad_input')
+    expect(runOcr).not.toHaveBeenCalled()
+    expect(notifyAdmin).not.toHaveBeenCalled()
+    expect(uploadToR2).not.toHaveBeenCalled()
+    expect(userMessageForAttachmentError(caught, 'FALLBACK')).toContain('PDF')
+  })
 })

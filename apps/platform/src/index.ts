@@ -1,10 +1,9 @@
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '../../api/src/generated/prisma/index.js'
 import { Redis } from 'ioredis'
-import { MistralClient } from '@anvia/mistral'
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { createMemoryAgent, runAgent, createCompletionModel, createFallbackCompletionModel, ConversationMemoryStore, reminderQueue } from '@second-brain/agent'
+import { createMemoryAgent, runAgent, createCompletionModel, createFallbackCompletionModel, ConversationMemoryStore, reminderQueue, extractImageText, resolveOcrConfig } from '@second-brain/agent'
 import type { AttachmentContext } from '@second-brain/agent'
 import type { Agent } from '@anvia/core'
 import { generateCompletion } from '@anvia/core'
@@ -35,8 +34,8 @@ const openaiBaseUrl = process.env.OPENAI_BASE_URL
 if (!openaiBaseUrl) throw new Error('OPENAI_BASE_URL is required')
 const openaiApiKey = process.env.OPENAI_API_KEY
 if (!openaiApiKey) throw new Error('OPENAI_API_KEY is required')
-const mistralApiKey = process.env.MISTRAL_API_KEY
-if (!mistralApiKey) throw new Error('MISTRAL_API_KEY is required')
+const ocrConfig = resolveOcrConfig(process.env)
+console.log(`[ocr] model=${ocrConfig.model} (${ocrConfig.baseUrl})`)
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
 const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null })
@@ -138,9 +137,6 @@ async function presignR2(uri: string, expiresSeconds = 3600): Promise<string | n
   }
 }
 
-const ocr = new MistralClient({ apiKey: mistralApiKey }).ocrModel({
-  modelId: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest'
-})
 const r2 = new S3Client({
   region: 'auto',
   endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
@@ -269,11 +265,9 @@ async function handleAttachment(
     const result = await runAttachmentPipeline(
       {
         downloadFile,
-        runOcr: async (bytes, filename) => {
-          const ocrResult = await ocr.ocr({
-            source: { type: 'bytes', data: bytes, filename }
-          })
-          return { markdown: ocrResult.markdown, mistralFileId: ocrResult.uploadedFile?.id ?? null }
+        runOcr: async (bytes, _filename, mime) => {
+          const ocrResult = await extractImageText({ bytes, mime, config: ocrConfig })
+          return { markdown: ocrResult.markdown, mistralFileId: ocrResult.ocrRef }
         },
         uploadToR2: async (key, bytes, contentType) => {
           await r2.send(new PutObjectCommand({

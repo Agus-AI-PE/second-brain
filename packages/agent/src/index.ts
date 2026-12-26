@@ -40,3 +40,13 @@ export { detectIntent, isExplicitSave, type Intent } from './intent.js'
 export { parseReminderTime, type ReminderParseResult } from './reminder.js'
 export { ConversationMemoryStore, type ConversationMemoryOptions, type RedisLike } from './conversation-memory.js'
 export { reminderQueue, type ReminderJobData } from './reminder-queue.js'
+export {
+  DEFAULT_OCR_BASE_URL,
+  DEFAULT_OCR_MODEL,
+  resolveOcrConfig,
+  stripThinkingTags,
+  mimeFromFilename,
+  isSupportedVisionMime,
+  extractImageText,
+  type OcrConfig
+} from './ocr.js'

@@ -1,22 +1,46 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_OCR_BASE_URL,
+  DEFAULT_OCR_MAX_TOKENS,
   DEFAULT_OCR_MODEL,
   extractImageText,
   isSupportedVisionMime,
   mimeFromFilename,
+  parseRetryAfterMs,
   resolveOcrConfig,
   stripThinkingTags
 } from './ocr.js'
 
 describe('ocr helpers', () => {
-  it('resolves defaults and requires OCR_API_KEY', () => {
+  it('resolves defaults (including Groq Qwen reasoning_effort=none) and requires OCR_API_KEY', () => {
     expect(() => resolveOcrConfig({})).toThrow(/OCR_API_KEY is required/)
     expect(resolveOcrConfig({ OCR_API_KEY: 'gsk_test' })).toEqual({
       baseUrl: DEFAULT_OCR_BASE_URL,
       apiKey: 'gsk_test',
-      model: DEFAULT_OCR_MODEL
+      model: DEFAULT_OCR_MODEL,
+      maxTokens: DEFAULT_OCR_MAX_TOKENS,
+      reasoningEffort: 'none'
     })
+    expect(
+      resolveOcrConfig({
+        OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        OCR_API_KEY: 'or_test',
+        OCR_MODEL: 'google/gemini-2.5-flash'
+      })
+    ).toEqual({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      apiKey: 'or_test',
+      model: 'google/gemini-2.5-flash',
+      maxTokens: DEFAULT_OCR_MAX_TOKENS
+    })
+  })
+
+  it('parses Retry-After header and Groq OTPM wait hint', () => {
+    expect(parseRetryAfterMs('12', '')).toBe(12_500)
+    expect(
+      parseRetryAfterMs(null, 'Rate limit reached ... Please try again in 10.559999999s. Need more tokens?')
+    ).toBe(11_060)
+    expect(parseRetryAfterMs(null, 'no wait hint')).toBeUndefined()
   })
 
   it('strips <think>...</think> blocks from model output', () => {
@@ -54,7 +78,13 @@ describe('extractImageText', () => {
     const result = await extractImageText({
       bytes,
       mime: 'image/jpeg',
-      config: { baseUrl: 'https://api.groq.com/openai/v1/', apiKey: 'gsk_123', model: 'qwen/qwen3.8-27b' },
+      config: {
+        baseUrl: 'https://api.groq.com/openai/v1/',
+        apiKey: 'gsk_123',
+        model: 'qwen/qwen3.8-27b',
+        maxTokens: 900,
+        reasoningEffort: 'none'
+      },
       fetchImpl
     })
 
@@ -72,26 +102,29 @@ describe('extractImageText', () => {
     const parsedBody = JSON.parse(String(init?.body))
     expect(parsedBody.model).toBe('qwen/qwen3.8-27b')
     expect(parsedBody.temperature).toBe(0)
+    expect(parsedBody.max_tokens).toBe(900)
+    expect(parsedBody.reasoning_effort).toBe('none')
     expect(parsedBody.messages[1].content[1].image_url.url).toBe(
       `data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}`
     )
   })
 
-  it('attaches statusCode on HTTP error responses', async () => {
+  it('attaches statusCode and retryAfterMs on HTTP error responses', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
-      new Response('{"error":{"message":"Invalid API key"}}', { status: 401 })
+      new Response('{"error":{"message":"Please try again in 10.559999999s."}}', { status: 429 })
     )
 
     await expect(
       extractImageText({
         bytes: new Uint8Array([1]),
         mime: 'image/png',
-        config: { baseUrl: DEFAULT_OCR_BASE_URL, apiKey: 'bad', model: DEFAULT_OCR_MODEL },
+        config: { baseUrl: DEFAULT_OCR_BASE_URL, apiKey: 'gsk_123', model: DEFAULT_OCR_MODEL },
         fetchImpl
       })
     ).rejects.toMatchObject({
-      statusCode: 401,
-      message: expect.stringContaining('HTTP 401')
+      statusCode: 429,
+      retryAfterMs: 11_060,
+      message: expect.stringContaining('HTTP 429')
     })
   })
 

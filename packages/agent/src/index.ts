@@ -43,7 +43,9 @@ export { reminderQueue, type ReminderJobData } from './reminder-queue.js'
 export {
   DEFAULT_OCR_BASE_URL,
   DEFAULT_OCR_MODEL,
+  DEFAULT_OCR_MAX_TOKENS,
   resolveOcrConfig,
+  parseRetryAfterMs,
   stripThinkingTags,
   mimeFromFilename,
   isSupportedVisionMime,

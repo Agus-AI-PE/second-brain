@@ -1,10 +1,13 @@
 export const DEFAULT_OCR_BASE_URL = 'https://api.groq.com/openai/v1'
 export const DEFAULT_OCR_MODEL = 'qwen/qwen3.8-27b'
+export const DEFAULT_OCR_MAX_TOKENS = 900
 
 export type OcrConfig = {
   baseUrl: string
   apiKey: string
   model: string
+  maxTokens?: number
+  reasoningEffort?: string
 }
 
 const SUPPORTED_VISION_MIMES = new Set([
@@ -27,7 +30,50 @@ export function resolveOcrConfig(env: NodeJS.ProcessEnv = process.env): OcrConfi
   const apiKey = env.OCR_API_KEY?.trim() || ''
   if (!apiKey) throw new Error('OCR_API_KEY is required')
   const model = env.OCR_MODEL?.trim() || DEFAULT_OCR_MODEL
-  return { baseUrl, apiKey, model }
+
+  const rawMaxTokens = env.OCR_MAX_TOKENS?.trim()
+  const parsedMaxTokens = rawMaxTokens ? Number(rawMaxTokens) : Number.NaN
+  const maxTokens = Number.isInteger(parsedMaxTokens) && parsedMaxTokens > 0
+    ? parsedMaxTokens
+    : DEFAULT_OCR_MAX_TOKENS
+
+  const explicitReasoning = env.OCR_REASONING_EFFORT?.trim()
+  let reasoningEffort: string | undefined
+  if (explicitReasoning) {
+    reasoningEffort = explicitReasoning.toLowerCase() === 'unset' ? undefined : explicitReasoning
+  } else if (baseUrl.toLowerCase().includes('api.groq.com') && model.toLowerCase().startsWith('qwen/')) {
+    // Disable thinking tokens on Groq Qwen to preserve free-tier 1,000 OTPM budget.
+    reasoningEffort = 'none'
+  }
+
+  return {
+    baseUrl,
+    apiKey,
+    model,
+    maxTokens,
+    ...(reasoningEffort ? { reasoningEffort } : {})
+  }
+}
+
+export function parseRetryAfterMs(headerValue: string | null, errorBody: string): number | undefined {
+  if (headerValue) {
+    const trimmed = headerValue.trim()
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const seconds = Number(trimmed)
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.ceil(seconds * 1000) + 500
+      }
+    }
+  }
+  const match = /try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)\b/i.exec(errorBody)
+  if (!match) return undefined
+  const value = Number(match[1])
+  const unit = match[2]!.toLowerCase()
+  if (!Number.isFinite(value) || value < 0) return undefined
+  if (unit === 'ms') return Math.ceil(value)
+  if (unit === 's') return Math.ceil(value * 1000) + 500
+  if (unit === 'm') return Math.ceil(value * 60_000) + 500
+  return undefined
 }
 
 export function stripThinkingTags(text: string): string {
@@ -97,7 +143,8 @@ export async function extractImageText(input: {
     body: JSON.stringify({
       model: config.model,
       temperature: 0,
-      max_tokens: 4096,
+      max_tokens: config.maxTokens ?? DEFAULT_OCR_MAX_TOKENS,
+      ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
       messages: [
         { role: 'system', content: OCR_SYSTEM_PROMPT },
         {
@@ -115,9 +162,13 @@ export async function extractImageText(input: {
   if (!response.ok) {
     const rawBody = await response.text().catch(() => '')
     const snippet = rawBody.slice(0, 500)
+    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), rawBody)
     throw Object.assign(
       new Error(`Vision OCR API error: HTTP ${response.status}${snippet ? ` ${snippet}` : ''}`),
-      { statusCode: response.status }
+      {
+        statusCode: response.status,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
+      }
     )
   }
 

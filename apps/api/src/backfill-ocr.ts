@@ -5,7 +5,7 @@ import { Redis } from 'ioredis'
 import { pathToFileURL } from 'node:url'
 import { downloadFromR2, parseR2Uri } from './r2.js'
 import { chunkMemoryContent } from './chunk.js'
-import { extractImageText, isSupportedVisionMime, mimeFromFilename, resolveOcrConfig } from './ocr.js'
+import { extractImageText, isSupportedVisionMime, mimeFromFilename, parseRetryAfterMs, resolveOcrConfig } from './ocr.js'
 
 type BackfillArgs = {
   dryRun: boolean
@@ -30,6 +30,19 @@ export function isAuthBillingError(err: unknown): boolean {
   if (/\b(?:status|HTTP)\s*[:=]?\s*(401|402|403)\b/i.test(message)) return true
   return AUTH_BILLING_RE.test(message)
 }
+
+export function getRateLimitWaitMs(err: unknown, maxWaitMs = 60_000): number | null {
+  const rec = err && typeof err === 'object' ? (err as { statusCode?: unknown; retryAfterMs?: unknown }) : undefined
+  const message = err instanceof Error ? err.message : String(err)
+  const is429 = rec?.statusCode === 429 || /\b(?:status|HTTP)\s*[:=]?\s*429\b/i.test(message)
+  if (!is429) return null
+  const rawWait = typeof rec?.retryAfterMs === 'number' && Number.isFinite(rec.retryAfterMs)
+    ? rec.retryAfterMs
+    : (parseRetryAfterMs(null, message) ?? 15_000)
+  return Math.min(Math.max(rawWait, 1000), maxWaitMs)
+}
+
+const MAX_429_RETRIES = 2
 
 export function mergeOcrContent(existingContent: string, ocrMarkdown: string): string {
   const existing = existingContent.trim()
@@ -133,7 +146,20 @@ async function main(): Promise<void> {
       }
       try {
         const { bytes } = await downloadFromR2(m.sourceUrl!)
-        const result = await extractImageText({ bytes, mime, config: ocrConfig! })
+        let result: { markdown: string; ocrRef: string }
+        for (let attempt = 0; ; attempt++) {
+          try {
+            result = await extractImageText({ bytes, mime, config: ocrConfig! })
+            break
+          } catch (ocrErr) {
+            const waitMs = getRateLimitWaitMs(ocrErr)
+            if (waitMs === null || attempt >= MAX_429_RETRIES) throw ocrErr
+            console.warn(
+              `[backfill-ocr] (${i + 1}/${targets.length}) rate limited (429) memory=${m.id}, waiting ${(waitMs / 1000).toFixed(1)}s before retry ${attempt + 1}/${MAX_429_RETRIES}`
+            )
+            await new Promise((r) => setTimeout(r, waitMs))
+          }
+        }
         const merged = mergeOcrContent(m.content, result.markdown)
         const mistralFileId = result.ocrRef
         if (!merged.trim()) {

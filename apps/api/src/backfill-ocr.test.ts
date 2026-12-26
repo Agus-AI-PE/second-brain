@@ -1,13 +1,16 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseR2Uri } from './r2.js'
-import { isAuthBillingError, mergeOcrContent } from './backfill-ocr.js'
+import { getRateLimitWaitMs, isAuthBillingError, mergeOcrContent } from './backfill-ocr.js'
 import {
   DEFAULT_OCR_BASE_URL,
+  DEFAULT_OCR_MAX_TOKENS,
   DEFAULT_OCR_MODEL,
   extractImageText,
   isSupportedVisionMime,
   mimeFromFilename,
+  parseRetryAfterMs,
+  resolveOcrConfig,
   stripThinkingTags
 } from './ocr.js'
 
@@ -76,6 +79,9 @@ describe('api ocr helpers', () => {
     const okFetch: typeof fetch = async (url, init) => {
       assert.equal(url, `${DEFAULT_OCR_BASE_URL}/chat/completions`)
       assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer gsk_api')
+      const body = JSON.parse(String(init?.body))
+      assert.equal(body.max_tokens, DEFAULT_OCR_MAX_TOKENS)
+      assert.equal(body.reasoning_effort, 'none')
       return new Response(
         JSON.stringify({ choices: [{ message: { content: '<think>x</think>Teks gambar' } }] }),
         { status: 200, headers: { 'content-type': 'application/json' } }
@@ -84,7 +90,13 @@ describe('api ocr helpers', () => {
     const ok = await extractImageText({
       bytes: new Uint8Array([1, 2, 3]),
       mime: 'image/jpeg',
-      config: { baseUrl: DEFAULT_OCR_BASE_URL, apiKey: 'gsk_api', model: DEFAULT_OCR_MODEL },
+      config: {
+        baseUrl: DEFAULT_OCR_BASE_URL,
+        apiKey: 'gsk_api',
+        model: DEFAULT_OCR_MODEL,
+        maxTokens: DEFAULT_OCR_MAX_TOKENS,
+        reasoningEffort: 'none'
+      },
       fetchImpl: okFetch
     })
     assert.deepEqual(ok, { markdown: 'Teks gambar', ocrRef: `vision:${DEFAULT_OCR_MODEL}` })
@@ -103,5 +115,21 @@ describe('api ocr helpers', () => {
         (err as { statusCode?: number }).statusCode === 429 &&
         err.message.includes('HTTP 429')
     )
+  })
+
+  it('parses Groq Qwen defaults, Retry-After hints, and 429 wait duration', () => {
+    assert.deepEqual(resolveOcrConfig({ OCR_API_KEY: 'gsk_api' }), {
+      baseUrl: DEFAULT_OCR_BASE_URL,
+      apiKey: 'gsk_api',
+      model: DEFAULT_OCR_MODEL,
+      maxTokens: DEFAULT_OCR_MAX_TOKENS,
+      reasoningEffort: 'none'
+    })
+    assert.equal(parseRetryAfterMs('8', ''), 8500)
+    const groq429 = new Error(
+      'Vision OCR API error: HTTP 429 {"error":{"message":"Rate limit reached ... Please try again in 10.559999999s. Need more tokens?"}}'
+    )
+    assert.equal(getRateLimitWaitMs(groq429), 11_060)
+    assert.equal(getRateLimitWaitMs(new Error('HTTP 500 error')), null)
   })
 })

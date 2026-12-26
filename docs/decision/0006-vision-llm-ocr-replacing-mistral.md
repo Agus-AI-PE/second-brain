@@ -21,7 +21,8 @@ Sejak 21 September 2026, Mistral menonaktifkan paket gratis untuk seluruh endpoi
 2. **Modul Vision OCR (`packages/agent/src/ocr.ts` dan mirror `apps/api/src/ocr.ts`)**:
    - Mengirim gambar sebagai `data:<mime>;base64,...` dengan `temperature: 0` dan prompt OCR verbatim ke Markdown.
    - Membersihkan blok `<think>...</think>` dari keluaran model Qwen 3.x sebelum disimpan.
-   - Melempar error berproperti `statusCode` agar tetap kompatibel dengan `classifyProviderError`, retry transient, dan alert admin `401`/`402`.
+   - Melempar error berproperti `statusCode` (dan `retryAfterMs` hasil parse `Retry-After` / `"Please try again in Xs"`) agar tetap kompatibel dengan `classifyProviderError`, retry transient, dan alert admin `401`/`402`.
+   - Mitigasi limit free tier Groq `1.000` OTPM (*output tokens per minute*): default `max_tokens: 900` (`OCR_MAX_TOKENS`), otomatis kirim `reasoning_effort: "none"` untuk model `qwen/*` di Groq (`OCR_REASONING_EFFORT`), serta auto-wait & retry HTTP `429` di `backfill-ocr` (maks 2×, cap 60 detik) dan `retryTransient` (cap 15 detik).
    - `apps/api/src/ocr.ts` dimirror seperti `embed.ts`/`vector.ts` agar `apps/api` tetap tidak bergantung pada `@second-brain/agent` maupun mengubah `pnpm-lock.yaml`.
 3. **PDF sementara di-defer ke degraded save**:
    - Groq Vision tidak menerima file `.pdf` mentah.

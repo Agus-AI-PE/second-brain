@@ -70,13 +70,21 @@ export function classifyProviderError(err: unknown): ClassifiedError {
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [500, 1500] as const
+const DEFAULT_MAX_RETRY_AFTER_MS = 15_000
 
 export async function retryTransient<T>(
   fn: () => Promise<T>,
-  opts: { label?: string; delaysMs?: readonly number[] } = {}
+  opts: {
+    label?: string
+    delaysMs?: readonly number[]
+    maxRetryAfterMs?: number
+    sleepFn?: (ms: number) => Promise<void>
+  } = {}
 ): Promise<T> {
   const delays = opts.delaysMs ?? DEFAULT_RETRY_DELAYS_MS
   const label = opts.label ?? 'operation'
+  const maxRetryAfterMs = opts.maxRetryAfterMs ?? DEFAULT_MAX_RETRY_AFTER_MS
+  const sleep = opts.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn()
@@ -86,9 +94,15 @@ export async function retryTransient<T>(
         throw err
       }
       const delay = delays[attempt]!
-      console.warn(`[bot] ${label} retry ${attempt + 1}/${delays.length} in ${delay}ms: ${classified.message.slice(0, 200)}`)
-      if (delay > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delay))
+      const errRetryAfterMs = err && typeof err === 'object' && typeof (err as { retryAfterMs?: unknown }).retryAfterMs === 'number'
+        ? (err as { retryAfterMs: number }).retryAfterMs
+        : undefined
+      const effectiveDelay = errRetryAfterMs !== undefined && errRetryAfterMs > 0 && (delay > 0 || opts.sleepFn !== undefined)
+        ? Math.max(delay, Math.min(errRetryAfterMs, maxRetryAfterMs))
+        : delay
+      console.warn(`[bot] ${label} retry ${attempt + 1}/${delays.length} in ${effectiveDelay}ms: ${classified.message.slice(0, 200)}`)
+      if (effectiveDelay > 0 || opts.sleepFn !== undefined) {
+        await sleep(effectiveDelay)
       }
     }
   }

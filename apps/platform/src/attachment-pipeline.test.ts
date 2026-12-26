@@ -105,6 +105,26 @@ describe('retryTransient', () => {
     ).rejects.toThrow(/400/)
     expect(calls400).toBe(1)
   })
+
+  it('honors retryAfterMs clamped by maxRetryAfterMs when sleeping', async () => {
+    const slept: number[] = []
+    let calls = 0
+    const result = await retryTransient(
+      async () => {
+        calls++
+        if (calls === 1) throw Object.assign(new Error('HTTP 429 rate limit'), { statusCode: 429, retryAfterMs: 11_060 })
+        if (calls === 2) throw Object.assign(new Error('HTTP 429 rate limit'), { statusCode: 429, retryAfterMs: 45_000 })
+        return 'ok'
+      },
+      {
+        delaysMs: [500, 1500],
+        maxRetryAfterMs: 15_000,
+        sleepFn: async (ms) => { slept.push(ms) }
+      }
+    )
+    expect(result).toBe('ok')
+    expect(slept).toEqual([11_060, 15_000])
+  })
 })
 
 describe('createAdminAlertNotifier', () => {

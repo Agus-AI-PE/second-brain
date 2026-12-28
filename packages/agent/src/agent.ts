@@ -1,5 +1,5 @@
 import { Agent, CompletionProviderOutputError } from '@anvia/core'
-import type { CompletionModel, MemoryStore as AnviaMemoryStore, Message } from '@anvia/core'
+import type { CompletionModel, MemoryStore as AnviaMemoryStore, Message, RetryContext, RetryOptions } from '@anvia/core'
 import { createSummaryMemoryCompactor } from '@anvia/core/memory'
 import type { MemoryCompactor } from '@anvia/core/memory'
 import type { McpServer } from '@anvia/core/mcp'
@@ -64,7 +64,80 @@ export type CreateAgentOptions = ToolDeps & {
  * comfortably above the ~3k post-compaction baseline so compaction does not churn.
  */
 const DEFAULT_COMPACTION_TOKENS = 6_000
-const RETRY_POLICY = { maxAttempts: 2, initialDelayMs: 500, maxDelayMs: 2000 } as const
+const MAX_OUTPUT_TOKENS = 2048
+
+const RETRYABLE_STATUS_CODES = new Set([408, 409, 425, 429])
+const RETRYABLE_NUMERIC_ERROR_CODES = new Set([4, 8, 14])
+const RETRYABLE_ERROR_NAMES = new Set(['APIConnectionError', 'APIConnectionTimeoutError', 'TimeoutError'])
+const RETRYABLE_STRUCTURED_OUTPUT_PHASES = new Set(['truncated', 'parse', 'schema'])
+const RETRYABLE_PROVIDER_OUTPUT_KINDS = new Set([
+  'malformed-tool-arguments',
+  'invalid-tool-arguments',
+  'invalid-stream-event',
+  'incomplete-stream',
+  'incomplete-tool-call',
+  'invalid-tool-call'
+])
+const RETRYABLE_ERROR_CODES = new Set([
+  'DEADLINE_EXCEEDED',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+  'RESOURCE_EXHAUSTED',
+  'UNAVAILABLE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET'
+])
+
+/**
+ * Mirrors `@anvia/core`'s default retry policy while skipping retries on
+ * deterministic output-limit tool-call truncations (both explicit
+ * `truncated-tool-call` and provider quirks where `finish_reason` is not
+ * `"length"` despite hitting `MAX_OUTPUT_TOKENS`).
+ */
+function shouldRetryModelCall(context: RetryContext): boolean {
+  if (isTruncatedToolCallError(context.error)) return false
+  const errors = errorChain(context.error)
+  if (errors.some((e) => stringProp(e, 'name') === 'AbortError')) return false
+
+  const providerOutput = findProviderOutputError(context.error)
+  if (providerOutput !== null) {
+    return providerOutput.kind !== undefined && RETRYABLE_PROVIDER_OUTPUT_KINDS.has(providerOutput.kind)
+  }
+
+  const structuredErr = errors.find((e) => stringProp(e, 'name') === 'AgentStructuredOutputError')
+  if (structuredErr !== undefined) {
+    const phase = stringProp(structuredErr, 'phase')
+    return phase !== undefined && RETRYABLE_STRUCTURED_OUTPUT_PHASES.has(phase)
+  }
+
+  const statusCode = firstHttpStatusCode(errors)
+  if (statusCode !== undefined) {
+    return RETRYABLE_STATUS_CODES.has(statusCode) || (statusCode >= 500 && statusCode <= 599)
+  }
+
+  return errors.some((e) => {
+    const name = stringProp(e, 'name')
+    if (name !== undefined && RETRYABLE_ERROR_NAMES.has(name)) return true
+    const code = stringProp(e, 'code')?.toUpperCase()
+    if (code !== undefined && RETRYABLE_ERROR_CODES.has(code)) return true
+    const numericCode = numberProp(e, 'code')
+    return numericCode !== undefined && RETRYABLE_NUMERIC_ERROR_CODES.has(numericCode)
+  })
+}
+
+const RETRY_POLICY: RetryOptions = {
+  maxAttempts: 2,
+  initialDelayMs: 500,
+  maxDelayMs: 2000,
+  shouldRetry: shouldRetryModelCall
+}
 
 /** Deterministic fallback when the summary LLM fails/returns empty so a user session never deadlocks. */
 function fallbackSummary(messages: readonly Message[]): string {
@@ -97,7 +170,7 @@ function createResilientCompactor(model: CompletionModel): MemoryCompactor {
   const base = createSummaryMemoryCompactor({
     model,
     instructions: COMPACTION_INSTRUCTIONS,
-    maxTokens: 2048,
+    maxTokens: MAX_OUTPUT_TOKENS,
     temperature: 0,
     providerOptions: { reasoning_effort: 'low' },
     retries: RETRY_POLICY
@@ -130,7 +203,7 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
     model,
     instructions: BASE_INSTRUCTIONS,
     temperature: 0.2,
-    maxTokens: 2048,
+    maxTokens: MAX_OUTPUT_TOKENS,
     providerOptions: { reasoning_effort: 'low' },
     maxTurns: 6,
     // Retry transient model-call failures (408/429, ECONNRESET, UND_ERR_*,
@@ -215,21 +288,74 @@ function looksTransient(message: string): boolean {
 const OUTPUT_LIMIT_USER_MESSAGE =
   '😅 Waduh, kebanyakan muatan nih, gak muat diproses sekali jalan! Biar langsung beres, coba pecah jadi beberapa chat lebih singkat ya...'
 
-function isTruncatedToolCallError(err: unknown): boolean {
+function errorChain(err: unknown): object[] {
+  const chain: object[] = []
+  const seen = new Set<object>()
   let current: unknown = err
-  for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth++) {
-    if (current instanceof CompletionProviderOutputError && current.kind === 'truncated-tool-call') {
-      return true
+  while (chain.length < 8 && typeof current === 'object' && current !== null && !seen.has(current)) {
+    seen.add(current)
+    chain.push(current)
+    current = (current as { cause?: unknown }).cause
+  }
+  return chain
+}
+
+function stringProp(obj: object, key: string): string | undefined {
+  const value = (obj as Record<string, unknown>)[key]
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function numberProp(obj: object, key: string): number | undefined {
+  const value = (obj as Record<string, unknown>)[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function firstHttpStatusCode(errors: readonly object[]): number | undefined {
+  for (const err of errors) {
+    for (const key of ['status', 'statusCode', 'code'] as const) {
+      const value = numberProp(err, key)
+      if (value !== undefined && value >= 100 && value <= 599) return value
     }
-    if (typeof current === 'object') {
-      const record = current as { code?: unknown; kind?: unknown; cause?: unknown }
-      if (record.code === 'ANVIA_COMPLETION_PROVIDER_OUTPUT' && record.kind === 'truncated-tool-call') {
-        return true
-      }
-      current = record.cause
-    } else {
-      break
+  }
+  return undefined
+}
+
+function findProviderOutputError(err: unknown): { kind?: string; outputTokens?: number } | null {
+  for (const current of errorChain(err)) {
+    if (current instanceof CompletionProviderOutputError) {
+      const outputTokens = typeof current.usage?.outputTokens === 'number' && Number.isFinite(current.usage.outputTokens)
+        ? current.usage.outputTokens
+        : undefined
+      return { kind: current.kind, outputTokens }
     }
+    const record = current as { code?: unknown; kind?: unknown; usage?: unknown }
+    if (record.code === 'ANVIA_COMPLETION_PROVIDER_OUTPUT') {
+      const kind = typeof record.kind === 'string' ? record.kind : undefined
+      const usage = typeof record.usage === 'object' && record.usage !== null
+        ? (record.usage as { outputTokens?: unknown })
+        : undefined
+      const outputTokens = typeof usage?.outputTokens === 'number' && Number.isFinite(usage.outputTokens)
+        ? usage.outputTokens
+        : undefined
+      return { kind, outputTokens }
+    }
+  }
+  return null
+}
+
+function isTruncatedToolCallError(err: unknown, maxOutputTokens = MAX_OUTPUT_TOKENS): boolean {
+  const providerOutput = findProviderOutputError(err)
+  if (!providerOutput) return false
+  if (providerOutput.kind === 'truncated-tool-call') return true
+  // Some OpenAI-compatible gateways report finish_reason="tool_calls"/"stop"
+  // even when completion_tokens hits max_tokens, surfacing truncated JSON as
+  // malformed-tool-arguments or incomplete-tool-call instead of truncated-tool-call.
+  if (
+    (providerOutput.kind === 'malformed-tool-arguments' || providerOutput.kind === 'incomplete-tool-call') &&
+    providerOutput.outputTokens !== undefined &&
+    providerOutput.outputTokens >= maxOutputTokens
+  ) {
+    return true
   }
   return false
 }

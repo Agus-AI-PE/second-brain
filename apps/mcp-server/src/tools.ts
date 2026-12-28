@@ -4,11 +4,15 @@ import { z } from 'zod'
 import type { MemoryStore, ScheduleReminderFn } from '@second-brain/agent'
 import {
   MAX_REMINDER_BATCH,
+  MAX_STATUS_UPDATE_BATCH,
   MEMORY_STATUSES,
   executeSetReminderBatch,
+  executeUpdateMemoryStatusBatch,
   parseOptionalDate,
   setReminderOutputSchema,
-  setReminderSchedulesSchema
+  setReminderSchedulesSchema,
+  updateMemoryStatusIdsSchema,
+  updateMemoryStatusOutputSchema
 } from '@second-brain/agent'
 
 const PREVIEW_CHARS = 400
@@ -219,48 +223,33 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
     'update_memory_status',
     {
       description:
-        'Update the lifecycle status of a saved memory/to-do: ACTIVE (open/reopened), BLOCKED (waiting on an external dependency, no reminder required, optional blockerReason), or DONE (completed and excluded from default search/list).',
+        `Update the lifecycle status of one or more saved memories/to-dos in a single call (up to ${MAX_STATUS_UPDATE_BATCH} per call): ` +
+        'ACTIVE (open/reopened), BLOCKED (waiting on an external dependency, no reminder required, optional blockerReason), or DONE (completed and excluded from default search/list). ' +
+        'Pass all memoryIds sharing the same status in one call rather than calling this tool repeatedly.',
       inputSchema: z.object({
-        memoryId: z.string().min(1).describe('UUID of the memory/to-do returned by search_memory or list_memories'),
-        status: z.enum(MEMORY_STATUSES).describe('New lifecycle status: ACTIVE, BLOCKED, or DONE'),
+        memoryIds: updateMemoryStatusIdsSchema,
+        status: z.enum(MEMORY_STATUSES).describe('New lifecycle status applied to all memoryIds: ACTIVE, BLOCKED, or DONE'),
         blockerReason: z
           .string()
           .max(1_000)
           .optional()
-          .describe('Optional reason/external dependency explaining why the item is BLOCKED')
+          .describe('Optional reason/external dependency explaining why the item(s) are BLOCKED')
       }),
-      outputSchema: z.object({
-        updated: z.boolean(),
-        memory: z.object({
-          memoryId: z.string(),
-          status: z.enum(MEMORY_STATUSES),
-          blockerReason: z.string().nullable(),
-          completedAt: z.string().nullable()
-        }).nullable()
-      })
+      outputSchema: updateMemoryStatusOutputSchema
     },
-    async ({ memoryId, status, blockerReason }) => {
-      const updated = await store.updateMemoryStatus({
-        telegramUserId: TELEGRAM_USER_ID,
-        memoryId,
-        status,
-        blockerReason
-      })
-      if (!updated) {
-        console.log(`[mcp-server] update_memory_status NOT_FOUND user=${TELEGRAM_USER_ID} memory=${memoryId}`)
-        const output = { updated: false, memory: null }
-        return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }
-      }
-      console.log(`[mcp-server] update_memory_status OK user=${TELEGRAM_USER_ID} memory=${memoryId} status=${updated.status}`)
-      const output = {
-        updated: true,
-        memory: {
-          memoryId: updated.id,
-          status: updated.status,
-          blockerReason: updated.blockerReason,
-          completedAt: updated.completedAt ? updated.completedAt.toISOString() : null
+    async ({ memoryIds, status, blockerReason }) => {
+      const output = await executeUpdateMemoryStatusBatch(
+        { store },
+        {
+          telegramUserId: TELEGRAM_USER_ID,
+          memoryIds,
+          status,
+          blockerReason
         }
-      }
+      )
+      console.log(
+        `[mcp-server] update_memory_status OK user=${TELEGRAM_USER_ID} status=${status} updated=${output.updatedCount} notFound=${output.notFound.length}`
+      )
       return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }
     }
   )

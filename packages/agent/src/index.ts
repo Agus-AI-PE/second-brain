@@ -25,7 +25,15 @@ export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'
 export { createListMemoriesTool } from './tools/list-memories.js'
 export { createGetMemoryTool } from './tools/get-memory.js'
-export { createUpdateMemoryStatusTool } from './tools/update-memory-status.js'
+export {
+  createUpdateMemoryStatusTool,
+  MAX_STATUS_UPDATE_BATCH,
+  updateMemoryStatusIdsSchema,
+  updateMemoryStatusOutputSchema,
+  prepareMemoryStatusBatch,
+  executeUpdateMemoryStatusBatch,
+  type UpdateMemoryStatusBatchResult
+} from './tools/update-memory-status.js'
 export {
   createSetReminderTool,
   MAX_REMINDER_BATCH,

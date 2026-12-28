@@ -1,6 +1,6 @@
 import { createTool } from '@anvia/core'
 import { z } from 'zod'
-import type { ToolDeps } from '../types.js'
+import { MEMORY_STATUSES, type ToolDeps } from '../types.js'
 
 const MAX_FULL_CONTENT_CHARS = 8_000
 
@@ -22,6 +22,9 @@ export function createGetMemoryTool({ store }: ToolDeps, trustedTelegramUserId?:
         totalChars: z.number(),
         sourceType: z.string(),
         sourceUrl: z.string().nullable(),
+        status: z.enum(MEMORY_STATUSES),
+        blockerReason: z.string().nullable(),
+        completedAt: z.string().nullable(),
         createdAt: z.string()
       }).nullable()
     }),
@@ -45,6 +48,9 @@ export function createGetMemoryTool({ store }: ToolDeps, trustedTelegramUserId?:
           totalChars: m.content.length,
           sourceType: m.sourceType,
           sourceUrl: m.sourceUrl,
+          status: m.status,
+          blockerReason: m.blockerReason,
+          completedAt: m.completedAt ? m.completedAt.toISOString() : null,
           createdAt: m.createdAt.toISOString()
         }
       }

@@ -5,6 +5,8 @@ export type HybridCandidate = {
   sourceType: string
   sourceUrl: string | null
   createdAt: string
+  status?: 'ACTIVE' | 'BLOCKED' | 'DONE'
+  blockerReason?: string | null
 }
 
 const STOPWORDS = new Set([

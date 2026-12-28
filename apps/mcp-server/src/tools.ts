@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { MemoryStore, ScheduleReminderFn } from '@second-brain/agent'
 import {
   MAX_REMINDER_BATCH,
+  MEMORY_STATUSES,
   executeSetReminderBatch,
   parseOptionalDate,
   setReminderOutputSchema,
@@ -65,13 +66,15 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
     'search_memory',
     {
       description:
-        "Hybrid semantic + keyword search over the user's saved memories. Supports optional date bounds (createdAfter/createdBefore) and sourceType filter.",
+        "Hybrid semantic + keyword search over the user's saved memories. Excludes DONE items by default (returns ACTIVE and BLOCKED with blockerReason). Pass status or includeDone=true only for completed history.",
       inputSchema: z.object({
         query: z.string().min(1).describe('Natural-language or keyword search query'),
         topK: z.number().int().min(1).max(15).optional().describe('Max results, default 8'),
         createdAfter: z.string().optional().describe('Optional lower bound date (YYYY-MM-DD or ISO 8601)'),
         createdBefore: z.string().optional().describe('Optional upper bound date (YYYY-MM-DD or ISO 8601)'),
-        sourceType: z.string().optional().describe('Optional source filter: text, url, photo, pdf, document')
+        sourceType: z.string().optional().describe('Optional source filter: text, url, photo, pdf, document'),
+        status: z.enum(MEMORY_STATUSES).optional().describe('Optional lifecycle filter: ACTIVE, BLOCKED, or DONE'),
+        includeDone: z.boolean().optional().describe('Set true only when explicitly searching completed/DONE history')
       }),
       outputSchema: z.object({
         results: z.array(z.object({
@@ -80,18 +83,22 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
           score: z.number(),
           sourceType: z.string(),
           sourceUrl: z.string().nullable(),
+          status: z.enum(MEMORY_STATUSES),
+          blockerReason: z.string().nullable(),
           createdAt: z.string()
         }))
       })
     },
-    async ({ query, topK, createdAfter, createdBefore, sourceType }) => {
+    async ({ query, topK, createdAfter, createdBefore, sourceType, status, includeDone }) => {
       const hits = await store.searchVectors({
         telegramUserId: TELEGRAM_USER_ID,
         query,
         topK: topK ?? 8,
         createdAfter: parseOptionalDate(createdAfter, 'start'),
         createdBefore: parseOptionalDate(createdBefore, 'end'),
-        sourceType: sourceType?.trim() || undefined
+        sourceType: sourceType?.trim() || undefined,
+        status,
+        includeDone
       })
       console.log(`[mcp-server] search_memory user=${TELEGRAM_USER_ID} query="${query}" hits=${hits.length}`)
       const output = { results: hits }
@@ -103,14 +110,16 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
     'list_memories',
     {
       description:
-        "Browse the user's saved memories chronologically (newest first) with optional date range, sourceType, or substring keyword filter.",
+        "Browse the user's saved memories chronologically (newest first) with optional date range, sourceType, keyword, or lifecycle status filter. Excludes DONE items by default; pass status or includeDone=true only for completed history.",
       inputSchema: z.object({
         limit: z.number().int().min(1).max(25).optional().describe('Max memories to return, default 10'),
         offset: z.number().int().min(0).optional().describe('Pagination offset, default 0'),
         createdAfter: z.string().optional().describe('Optional lower bound date (YYYY-MM-DD or ISO 8601)'),
         createdBefore: z.string().optional().describe('Optional upper bound date (YYYY-MM-DD or ISO 8601)'),
         sourceType: z.string().optional().describe('Optional source filter: text, url, photo, pdf, document'),
-        keyword: z.string().optional().describe('Optional case-insensitive substring filter on content or sourceUrl')
+        keyword: z.string().optional().describe('Optional case-insensitive substring filter on content or sourceUrl'),
+        status: z.enum(MEMORY_STATUSES).optional().describe('Optional lifecycle filter: ACTIVE, BLOCKED, or DONE'),
+        includeDone: z.boolean().optional().describe('Set true only when explicitly listing completed/DONE history')
       }),
       outputSchema: z.object({
         total: z.number(),
@@ -119,11 +128,13 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
           preview: z.string(),
           sourceType: z.string(),
           sourceUrl: z.string().nullable(),
+          status: z.enum(MEMORY_STATUSES),
+          blockerReason: z.string().nullable(),
           createdAt: z.string()
         }))
       })
     },
-    async ({ limit, offset, createdAfter, createdBefore, sourceType, keyword }) => {
+    async ({ limit, offset, createdAfter, createdBefore, sourceType, keyword, status, includeDone }) => {
       const res = await store.listMemories({
         telegramUserId: TELEGRAM_USER_ID,
         limit: limit ?? 10,
@@ -131,7 +142,9 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
         createdAfter: parseOptionalDate(createdAfter, 'start'),
         createdBefore: parseOptionalDate(createdBefore, 'end'),
         sourceType: sourceType?.trim() || undefined,
-        keyword: keyword?.trim() || undefined
+        keyword: keyword?.trim() || undefined,
+        status,
+        includeDone
       })
       console.log(`[mcp-server] list_memories user=${TELEGRAM_USER_ID} returned=${res.memories.length}/${res.total}`)
       const output = {
@@ -141,6 +154,8 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
           preview: toPreview(m.content),
           sourceType: m.sourceType,
           sourceUrl: m.sourceUrl,
+          status: m.status,
+          blockerReason: m.blockerReason,
           createdAt: m.createdAt.toISOString()
         }))
       }
@@ -164,6 +179,9 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
           totalChars: z.number(),
           sourceType: z.string(),
           sourceUrl: z.string().nullable(),
+          status: z.enum(MEMORY_STATUSES),
+          blockerReason: z.string().nullable(),
+          completedAt: z.string().nullable(),
           createdAt: z.string()
         }).nullable()
       })
@@ -187,7 +205,60 @@ export function registerMemoryTools(server: McpServer, deps: Deps): McpServer {
           totalChars: m.content.length,
           sourceType: m.sourceType,
           sourceUrl: m.sourceUrl,
+          status: m.status,
+          blockerReason: m.blockerReason,
+          completedAt: m.completedAt ? m.completedAt.toISOString() : null,
           createdAt: m.createdAt.toISOString()
+        }
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }
+    }
+  )
+
+  server.registerTool(
+    'update_memory_status',
+    {
+      description:
+        'Update the lifecycle status of a saved memory/to-do: ACTIVE (open/reopened), BLOCKED (waiting on an external dependency, no reminder required, optional blockerReason), or DONE (completed and excluded from default search/list).',
+      inputSchema: z.object({
+        memoryId: z.string().min(1).describe('UUID of the memory/to-do returned by search_memory or list_memories'),
+        status: z.enum(MEMORY_STATUSES).describe('New lifecycle status: ACTIVE, BLOCKED, or DONE'),
+        blockerReason: z
+          .string()
+          .max(1_000)
+          .optional()
+          .describe('Optional reason/external dependency explaining why the item is BLOCKED')
+      }),
+      outputSchema: z.object({
+        updated: z.boolean(),
+        memory: z.object({
+          memoryId: z.string(),
+          status: z.enum(MEMORY_STATUSES),
+          blockerReason: z.string().nullable(),
+          completedAt: z.string().nullable()
+        }).nullable()
+      })
+    },
+    async ({ memoryId, status, blockerReason }) => {
+      const updated = await store.updateMemoryStatus({
+        telegramUserId: TELEGRAM_USER_ID,
+        memoryId,
+        status,
+        blockerReason
+      })
+      if (!updated) {
+        console.log(`[mcp-server] update_memory_status NOT_FOUND user=${TELEGRAM_USER_ID} memory=${memoryId}`)
+        const output = { updated: false, memory: null }
+        return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }
+      }
+      console.log(`[mcp-server] update_memory_status OK user=${TELEGRAM_USER_ID} memory=${memoryId} status=${updated.status}`)
+      const output = {
+        updated: true,
+        memory: {
+          memoryId: updated.id,
+          status: updated.status,
+          blockerReason: updated.blockerReason,
+          completedAt: updated.completedAt ? updated.completedAt.toISOString() : null
         }
       }
       return { content: [{ type: 'text' as const, text: JSON.stringify(output) }], structuredContent: output }

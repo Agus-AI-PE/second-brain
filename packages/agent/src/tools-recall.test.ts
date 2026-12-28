@@ -12,6 +12,7 @@ function mockStore(): MemoryStore {
     searchVectors: vi.fn(async () => []),
     listMemories: vi.fn(async () => ({ total: 0, memories: [] })),
     getMemory: vi.fn(async () => null),
+    updateMemoryStatus: vi.fn(async () => null),
     createReminder: vi.fn()
   }
 }
@@ -63,6 +64,9 @@ describe('recall tools trust binding and filters', () => {
         content: longContent,
         sourceType: 'text',
         sourceUrl: null,
+        status: 'ACTIVE',
+        blockerReason: null,
+        completedAt: null,
         createdAt: new Date('2026-11-15T00:00:00.000Z')
       }]
     })
@@ -95,6 +99,9 @@ describe('recall tools trust binding and filters', () => {
       content: 'B'.repeat(9_000),
       sourceType: 'pdf',
       sourceUrl: 'r2://bucket/doc.pdf',
+      status: 'ACTIVE',
+      blockerReason: null,
+      completedAt: null,
       createdAt: new Date('2026-11-15T00:00:00.000Z')
     })
     const tool = createGetMemoryTool({ store, embed: async () => [] }, '11111')

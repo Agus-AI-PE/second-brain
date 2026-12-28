@@ -8,6 +8,7 @@ import { createSaveMemoryTool } from './tools/save-memory.js'
 import { createSearchMemoryTool } from './tools/search-memory.js'
 import { createListMemoriesTool } from './tools/list-memories.js'
 import { createGetMemoryTool } from './tools/get-memory.js'
+import { createUpdateMemoryStatusTool } from './tools/update-memory-status.js'
 import { createSetReminderTool } from './tools/set-reminder.js'
 import { BASE_INSTRUCTIONS } from './prompts/base-instructions.js'
 import { createMemoryGuardrailPolicy } from './guardrails.js'
@@ -147,6 +148,7 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
         createSearchMemoryTool({ store, embed }, trustedTelegramUserId),
         createListMemoriesTool({ store, embed }, trustedTelegramUserId),
         createGetMemoryTool({ store, embed }, trustedTelegramUserId),
+        createUpdateMemoryStatusTool({ store, embed }, trustedTelegramUserId),
         createSetReminderTool({ store, embed, scheduleReminder }, trustedChatId ?? '', trustedTelegramUserId)
       ]
   }) as Agent

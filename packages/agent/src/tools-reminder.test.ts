@@ -18,6 +18,7 @@ function mockStore(): MemoryStore {
     searchVectors: vi.fn(async () => []),
     listMemories: vi.fn(async () => ({ total: 0, memories: [] })),
     getMemory: vi.fn(async () => null),
+    updateMemoryStatus: vi.fn(async () => null),
     createReminder: vi.fn(async (input) => ({
       id: `rem-${++seq}`,
       remindAt: input.remindAt

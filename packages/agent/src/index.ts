@@ -3,8 +3,10 @@ import { createMemoryAgent, runAgent } from './agent.js'
 import { detectIntent, isExplicitSave } from './intent.js'
 import { parseReminderTime } from './reminder.js'
 
+export { MEMORY_STATUSES } from './types.js'
 export type {
   AttachmentContext,
+  MemoryStatus,
   MemoryRecord,
   MemorySearchInput,
   MemorySearchHit,
@@ -23,6 +25,7 @@ export { createSaveMemoryTool } from './tools/save-memory.js'
 export { createSearchMemoryTool } from './tools/search-memory.js'
 export { createListMemoriesTool } from './tools/list-memories.js'
 export { createGetMemoryTool } from './tools/get-memory.js'
+export { createUpdateMemoryStatusTool } from './tools/update-memory-status.js'
 export {
   createSetReminderTool,
   MAX_REMINDER_BATCH,

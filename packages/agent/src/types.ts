@@ -1,5 +1,8 @@
 import type { createTool } from '@anvia/core'
 
+export const MEMORY_STATUSES = ['ACTIVE', 'BLOCKED', 'DONE'] as const
+export type MemoryStatus = (typeof MEMORY_STATUSES)[number]
+
 /**
  * A memory as stored by the application.
  */
@@ -8,6 +11,9 @@ export type MemoryRecord = {
   content: string
   sourceType: string
   sourceUrl: string | null
+  status: MemoryStatus
+  blockerReason: string | null
+  completedAt: Date | null
   createdAt: Date
 }
 
@@ -18,6 +24,8 @@ export type MemorySearchInput = {
   createdAfter?: Date
   createdBefore?: Date
   sourceType?: string
+  status?: MemoryStatus
+  includeDone?: boolean
 }
 
 export type MemorySearchHit = {
@@ -26,6 +34,8 @@ export type MemorySearchHit = {
   score: number
   sourceType: string
   sourceUrl: string | null
+  status: MemoryStatus
+  blockerReason: string | null
   createdAt: string
 }
 
@@ -37,6 +47,8 @@ export type MemoryListInput = {
   createdBefore?: Date
   sourceType?: string
   keyword?: string
+  status?: MemoryStatus
+  includeDone?: boolean
 }
 
 export type MemoryListResult = {
@@ -72,6 +84,12 @@ export interface MemoryStore {
   searchVectors(input: MemorySearchInput): Promise<MemorySearchHit[]>
   listMemories(input: MemoryListInput): Promise<MemoryListResult>
   getMemory(input: { telegramUserId: string; memoryId: string }): Promise<MemoryRecord | null>
+  updateMemoryStatus(input: {
+    telegramUserId: string
+    memoryId: string
+    status: MemoryStatus
+    blockerReason?: string | null
+  }): Promise<MemoryRecord | null>
   createReminder(input: {
     telegramUserId: string
     chatId: string

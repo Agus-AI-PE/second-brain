@@ -4,7 +4,7 @@ import { Worker, type Job } from 'bullmq'
 import { Redis } from 'ioredis'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { upsertMemoryChunks } from './vector.js'
+import { deleteMemoryVector, upsertMemoryChunks } from './vector.js'
 import { archiveToR2 } from './r2.js'
 import { embedTexts, EMBED_MODEL, EMBED_DIM } from './embed.js'
 import { chunkMemoryContent } from './chunk.js'
@@ -64,6 +64,13 @@ async function processJob(job: Job<{ memoryId: string }>): Promise<void> {
     job.log('memory not found, skipping')
     return
   }
+  if (memory.status === 'DONE') {
+    await deleteMemoryVector(memory.id).catch((err) => {
+      console.warn(`[worker] failed to delete DONE vector memory=${memory.id}: ${err instanceof Error ? err.message : err}`)
+    })
+    console.log(`[worker] SKIP DONE memory=${memory.id} (vector removed)`)
+    return
+  }
 
   let content = memory.content
   let sourceUrl = memory.sourceUrl
@@ -83,6 +90,13 @@ async function processJob(job: Job<{ memoryId: string }>): Promise<void> {
 
   console.log(`[worker] embedding memory=${memory.id} chars=${content.length} chunks=${chunks.length} model=${EMBED_MODEL}...`)
   const vectors = await embedTexts(chunks)
+  const latest = await prisma.memory.findUnique({ where: { id: memory.id }, select: { status: true, blockerReason: true } })
+  if (!latest || latest.status === 'DONE') {
+    await deleteMemoryVector(memory.id).catch(() => {})
+    console.log(`[worker] SKIP DONE/deleted after embed memory=${memory.id}`)
+    return
+  }
+
   await upsertMemoryChunks(
     memory.id,
     content,
@@ -94,7 +108,9 @@ async function processJob(job: Job<{ memoryId: string }>): Promise<void> {
       sourceUrl,
       createdAt: memory.createdAt.toISOString(),
       createdAtMs: memory.createdAt.getTime(),
-      embeddingModel: EMBED_MODEL
+      embeddingModel: EMBED_MODEL,
+      status: latest.status,
+      blockerReason: latest.blockerReason
     }
   )
 
@@ -139,6 +155,7 @@ console.log(`Embedding worker started on ${redisUrl}, model=${EMBED_MODEL} (dim=
 // Non-fatal startup drift check: surface stale/unindexed memories when EMBED_MODEL changes.
 void prisma.memory.count({
   where: {
+    status: { not: 'DONE' },
     OR: [
       { embeddingStatus: { not: 'INDEXED' } },
       { embeddingModel: null },

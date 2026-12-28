@@ -4,7 +4,7 @@ import { Queue } from 'bullmq'
 import { Redis } from 'ioredis'
 import { EMBED_MODEL, EMBED_DIM, embedTexts } from './embed.js'
 import { chunkMemoryContent } from './chunk.js'
-import { upsertMemoryChunks } from './vector.js'
+import { deleteMemoryVector, upsertMemoryChunks } from './vector.js'
 
 type ReindexArgs = {
   dryRun: boolean
@@ -66,7 +66,8 @@ async function main(): Promise<void> {
       userIdFilter = user.id
     }
 
-    const baseWhere = userIdFilter ? { userId: userIdFilter } : {}
+    const ownerWhere = userIdFilter ? { userId: userIdFilter } : {}
+    const baseWhere = { ...ownerWhere, status: { not: 'DONE' as const } }
     const staleWhere = args.all
       ? baseWhere
       : {
@@ -78,12 +79,13 @@ async function main(): Promise<void> {
           ]
         }
 
-    const [total, indexedCurrent, failedCount, targets] = await Promise.all([
+    const [total, indexedCurrent, failedCount, doneCount, targets] = await Promise.all([
       prisma.memory.count({ where: baseWhere }),
       prisma.memory.count({
         where: { ...baseWhere, embeddingStatus: 'INDEXED', embeddingModel: EMBED_MODEL }
       }),
       prisma.memory.count({ where: { ...baseWhere, embeddingStatus: 'FAILED' } }),
+      prisma.memory.count({ where: { ...ownerWhere, status: 'DONE' } }),
       prisma.memory.findMany({
         where: staleWhere,
         orderBy: { createdAt: 'asc' },
@@ -94,6 +96,8 @@ async function main(): Promise<void> {
           content: true,
           sourceType: true,
           sourceUrl: true,
+          status: true,
+          blockerReason: true,
           createdAt: true,
           embeddingStatus: true,
           embeddingModel: true
@@ -102,8 +106,19 @@ async function main(): Promise<void> {
     ])
 
     console.log(
-      `[reindex] model=${EMBED_MODEL} dim=${EMBED_DIM} total=${total} indexed_current=${indexedCurrent} failed=${failedCount} selected=${targets.length}${args.all ? ' (--all)' : ''}`
+      `[reindex] model=${EMBED_MODEL} dim=${EMBED_DIM} total=${total} indexed_current=${indexedCurrent} failed=${failedCount} done_skipped=${doneCount} selected=${targets.length}${args.all ? ' (--all)' : ''}`
     )
+
+    if (args.all && !args.dryRun && doneCount > 0) {
+      const doneRows = await prisma.memory.findMany({
+        where: { ...ownerWhere, status: 'DONE' },
+        select: { id: true }
+      })
+      for (const row of doneRows) {
+        await deleteMemoryVector(row.id).catch(() => {})
+      }
+      console.log(`[reindex] ensured ${doneRows.length} DONE vector(s) removed from Qdrant`)
+    }
 
     if (args.dryRun || targets.length === 0) {
       if (args.dryRun && targets.length > 0) {
@@ -120,6 +135,12 @@ async function main(): Promise<void> {
       let failed = 0
       for (let i = 0; i < targets.length; i++) {
         const m = targets[i]!
+        if (m.status === 'DONE') {
+          await deleteMemoryVector(m.id).catch(() => {})
+          skipped++
+          console.log(`[reindex] (${i + 1}/${targets.length}) SKIP DONE memory=${m.id}`)
+          continue
+        }
         const chunks = chunkMemoryContent(m.content)
         if (chunks.length === 0) {
           skipped++
@@ -139,7 +160,9 @@ async function main(): Promise<void> {
               sourceUrl: m.sourceUrl,
               createdAt: m.createdAt.toISOString(),
               createdAtMs: m.createdAt.getTime(),
-              embeddingModel: EMBED_MODEL
+              embeddingModel: EMBED_MODEL,
+              status: m.status,
+              blockerReason: m.blockerReason
             }
           )
           await prisma.memory.update({

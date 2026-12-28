@@ -49,6 +49,12 @@ enum EmbeddingStatus {
   FAILED
 }
 
+enum MemoryStatus {
+  ACTIVE
+  BLOCKED
+  DONE
+}
+
 model Memory {
   id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId            String          @db.Uuid
@@ -60,6 +66,9 @@ model Memory {
   content           String
   sourceUrl         String?
   sourceType        String
+  status            MemoryStatus    @default(ACTIVE)
+  blockerReason     String?
+  completedAt       DateTime?
   embeddingStatus   EmbeddingStatus @default(PENDING)
   embeddingModel    String?
   embeddedAt        DateTime?
@@ -67,6 +76,7 @@ model Memory {
   createdAt         DateTime        @default(now())
 
   @@index([userId, createdAt])
+  @@index([userId, status, createdAt])
   @@index([embeddingStatus, embeddingModel])
 }
 

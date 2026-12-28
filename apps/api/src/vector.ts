@@ -23,6 +23,9 @@ export type MemoryMeta = {
   createdAtMs?: number
   /** Model id used to generate the stored vectors (for drift detection). */
   embeddingModel?: string
+  /** Lifecycle status mirrored from Postgres (ACTIVE/BLOCKED/DONE). */
+  status?: 'ACTIVE' | 'BLOCKED' | 'DONE'
+  blockerReason?: string | null
 }
 
 export async function upsertMemoryVector(

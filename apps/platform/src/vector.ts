@@ -1,6 +1,7 @@
 import { QdrantVectorClient } from '@anvia/qdrant'
 import type { EmbeddedDocument, VectorMetadata } from '@anvia/core/embeddings'
 import { vectorFilter } from '@anvia/core/vector-store'
+import type { MemoryStatus } from '@second-brain/agent'
 
 export const QDRANT_URL = process.env.QDRANT_URL ?? 'http://localhost:6333'
 export const COLLECTION_NAME = process.env.QDRANT_COLLECTION ?? 'memories'
@@ -22,12 +23,16 @@ export type MemoryMeta = {
   createdAt: string
   createdAtMs?: number
   embeddingModel?: string
+  status?: MemoryStatus
+  blockerReason?: string | null
 }
 
 export type VectorSearchFilters = {
   sourceType?: string
   createdAfter?: Date
   createdBefore?: Date
+  status?: MemoryStatus
+  includeDone?: boolean
 }
 
 export async function upsertMemoryVector(
@@ -77,6 +82,7 @@ export async function searchMemoryVectors(
 
   const afterMs = filters?.createdAfter?.getTime()
   const beforeMs = filters?.createdBefore?.getTime()
+  const excludeDone = !filters?.includeDone && filters?.status !== 'DONE'
 
   return results
     .map((r) => ({
@@ -86,6 +92,7 @@ export async function searchMemoryVectors(
       meta: r.metadata as MemoryMeta | undefined
     }))
     .filter((r) => {
+      if (excludeDone && r.meta?.status === 'DONE') return false
       if (!hasDateBounds) return true
       const ts = r.meta?.createdAtMs ?? (r.meta?.createdAt ? Date.parse(r.meta.createdAt) : Number.NaN)
       if (Number.isNaN(ts)) return false

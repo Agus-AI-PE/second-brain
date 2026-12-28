@@ -10,11 +10,15 @@ function mockStore(): MemoryStore {
       content: input.content,
       sourceType: input.sourceType,
       sourceUrl: input.sourceUrl,
+      status: 'ACTIVE',
+      blockerReason: null,
+      completedAt: null,
       createdAt: new Date('2026-12-26T15:30:00.000Z')
     })),
     searchVectors: vi.fn(async () => []),
     listMemories: vi.fn(async () => ({ total: 0, memories: [] })),
     getMemory: vi.fn(async () => null),
+    updateMemoryStatus: vi.fn(async () => null),
     createReminder: vi.fn()
   }
 }

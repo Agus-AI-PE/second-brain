@@ -108,12 +108,18 @@ export function createFallbackCompletionModel(
         return await primary.completion(request, reqOptions)
       } catch (err) {
         if (!shouldFallback(err)) throw err
-        if (cooldownMs > 0) {
-          primaryCooldownUntil = now() + cooldownMs
-        }
         const cooldownNote = cooldownMs > 0 ? ` (cooldown ${Math.round(cooldownMs / 1000)}s)` : ''
         console.warn(`[model] ${primary.modelId} failed (${err instanceof Error ? err.message : err}), falling back to ${fallback.modelId}${cooldownNote}`)
-        return fallback.completion(request, reqOptions)
+        try {
+          const response = await fallback.completion(request, reqOptions)
+          if (cooldownMs > 0) {
+            primaryCooldownUntil = now() + cooldownMs
+          }
+          return response
+        } catch (fallbackErr) {
+          console.warn(`[model] fallback ${fallback.modelId} also failed (${fallbackErr instanceof Error ? fallbackErr.message : fallbackErr}), preserving primary error`)
+          throw err
+        }
       }
     }
   }

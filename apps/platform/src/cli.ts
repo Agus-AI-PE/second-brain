@@ -8,6 +8,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '../../api/src/generated/prisma/index.js'
 import { PrismaMemoryStore } from './memory-store.js'
 import { embedText } from './embed.js'
+import { resolveAgentRuntimeConfig } from './model-config.js'
 import { createMemoryAgent, createCompletionModel, runAgent, ConversationMemoryStore } from '@second-brain/agent'
 
 const connectionString = process.env.DATABASE_URL
@@ -36,10 +37,14 @@ const lens = new LensClient({
 async function main(): Promise<void> {
   if (!ADMIN_ID) throw new Error('ADMIN_TELEGRAM_ID is required')
 
+  const agentRuntimeConfig = resolveAgentRuntimeConfig(process.env)
   const agent = createMemoryAgent({
     store,
     embed: embedText,
     model,
+    maxOutputTokens: agentRuntimeConfig.maxOutputTokens,
+    reasoningEffort: agentRuntimeConfig.reasoningEffort,
+    compactionReasoningEffort: agentRuntimeConfig.compactionReasoningEffort,
     memory: new ConversationMemoryStore({ redis, ttlSeconds: 900 }),
     trustedChatId: ADMIN_ID,
     observability: lens.enabled

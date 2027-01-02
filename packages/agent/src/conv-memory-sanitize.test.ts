@@ -69,4 +69,58 @@ describe('ConversationMemoryStore history sanitization', () => {
     const out = await store.load({ scope: { sessionId: 's5' } } as never)
     expect(out).toEqual([])
   })
+
+  it('drops empty and reasoning-only assistant messages on load', async () => {
+    const store = new ConversationMemoryStore({
+      redis: fakeRedis({
+        'bot:conv:s6': stored([
+          { role: 'user', content: 'u1' },
+          { role: 'assistant', content: [] } as unknown as Message,
+          { role: 'assistant', content: [{ type: 'reasoning', text: 'internal thought' }] } as unknown as Message,
+          { role: 'assistant', content: '   ' } as unknown as Message,
+          { role: 'user', content: 'u2' },
+          { role: 'assistant', content: [{ type: 'text', text: 'valid' }] } as unknown as Message
+        ])
+      })
+    })
+    const out = await store.load({ scope: { sessionId: 's6' } } as never)
+    expect(out).toHaveLength(3)
+    expect(out.map((m) => m.role)).toEqual(['user', 'user', 'assistant'])
+  })
+
+  it('skips persisting failed empty-reply turns in append without bumping revision', async () => {
+    const redis = fakeRedis()
+    let revCalls = 0
+    const trackedRedis: RedisLike = {
+      ...redis,
+      async incr() {
+        revCalls++
+        return revCalls
+      }
+    }
+    const store = new ConversationMemoryStore({ redis: trackedRedis })
+    const scope = { sessionId: 's7' }
+
+    await store.append({
+      scope,
+      runId: 'r1',
+      turn: 1,
+      messages: [
+        { role: 'user', content: 'u1' },
+        { role: 'assistant', content: [] } as unknown as Message
+      ]
+    })
+    await store.append({
+      scope,
+      runId: 'r2',
+      turn: 1,
+      messages: [
+        { role: 'user', content: 'u2' },
+        { role: 'assistant', content: [{ type: 'reasoning', text: 'ran out' }] } as unknown as Message
+      ]
+    })
+
+    expect(redis.data['bot:conv:s7']).toBeUndefined()
+    expect(revCalls).toBe(0)
+  })
 })

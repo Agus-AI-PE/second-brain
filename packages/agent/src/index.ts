@@ -17,7 +17,14 @@ export type {
   ToolDeps,
   ScheduleReminderFn
 } from './types.js'
-export { createMemoryAgent, runAgent } from './agent.js'
+export {
+  createMemoryAgent,
+  runAgent,
+  DEFAULT_MAX_OUTPUT_TOKENS,
+  DEFAULT_REASONING_EFFORT,
+  DEFAULT_COMPACTION_REASONING_EFFORT,
+  DEFAULT_COMPACTION_RECENT_TURNS
+} from './agent.js'
 export type { CreateAgentOptions, RunAgentResult } from './agent.js'
 export { createCompletionModel, createFallbackCompletionModel } from './providers/openai.js'
 export type { ProviderConfig, FallbackOptions } from './providers/openai.js'

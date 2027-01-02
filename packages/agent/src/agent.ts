@@ -56,6 +56,12 @@ export type CreateAgentOptions = ToolDeps & {
    * compaction capability.
    */
   compaction?: { afterTokens?: number; recentTurns?: number } | false
+  /** Max output tokens for agent and compaction calls (default 4096). */
+  maxOutputTokens?: number
+  /** Reasoning effort sent via providerOptions (default 'none'). Pass null or 'unset' to omit. */
+  reasoningEffort?: string | null
+  /** Reasoning effort for memory compaction (default 'none'). Pass null or 'unset' to omit. */
+  compactionReasoningEffort?: string | null
 }
 
 /**
@@ -64,7 +70,28 @@ export type CreateAgentOptions = ToolDeps & {
  * comfortably above the ~3k post-compaction baseline so compaction does not churn.
  */
 const DEFAULT_COMPACTION_TOKENS = 6_000
-const MAX_OUTPUT_TOKENS = 2048
+export const DEFAULT_MAX_OUTPUT_TOKENS = 4096
+export const DEFAULT_REASONING_EFFORT = 'none'
+export const DEFAULT_COMPACTION_REASONING_EFFORT = 'none'
+export const DEFAULT_COMPACTION_RECENT_TURNS = 2
+
+const agentMaxOutputTokens = new WeakMap<Agent, number>()
+
+function resolveMaxOutputTokens(value: number | undefined): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : DEFAULT_MAX_OUTPUT_TOKENS
+}
+
+function reasoningProviderOptions(
+  effort: string | null | undefined,
+  fallback: string
+): Record<string, string> | undefined {
+  if (effort === null) return undefined
+  const normalized = (effort ?? fallback).trim()
+  if (!normalized || normalized.toLowerCase() === 'unset') return undefined
+  return { reasoning_effort: normalized }
+}
 
 const RETRYABLE_STATUS_CODES = new Set([408, 409, 425, 429])
 const RETRYABLE_NUMERIC_ERROR_CODES = new Set([4, 8, 14])
@@ -99,10 +126,13 @@ const RETRYABLE_ERROR_CODES = new Set([
  * Mirrors `@anvia/core`'s default retry policy while skipping retries on
  * deterministic output-limit tool-call truncations (both explicit
  * `truncated-tool-call` and provider quirks where `finish_reason` is not
- * `"length"` despite hitting `MAX_OUTPUT_TOKENS`).
+ * `"length"` despite hitting `maxOutputTokens`).
  */
-function shouldRetryModelCall(context: RetryContext): boolean {
-  if (isTruncatedToolCallError(context.error)) return false
+function shouldRetryModelCall(
+  context: RetryContext,
+  maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS
+): boolean {
+  if (isTruncatedToolCallError(context.error, maxOutputTokens)) return false
   const errors = errorChain(context.error)
   if (errors.some((e) => stringProp(e, 'name') === 'AbortError')) return false
 
@@ -132,11 +162,13 @@ function shouldRetryModelCall(context: RetryContext): boolean {
   })
 }
 
-const RETRY_POLICY: RetryOptions = {
-  maxAttempts: 2,
-  initialDelayMs: 500,
-  maxDelayMs: 2000,
-  shouldRetry: shouldRetryModelCall
+function createRetryPolicy(maxOutputTokens: number): RetryOptions {
+  return {
+    maxAttempts: 2,
+    initialDelayMs: 500,
+    maxDelayMs: 2000,
+    shouldRetry: (ctx) => shouldRetryModelCall(ctx, maxOutputTokens)
+  }
 }
 
 /** Deterministic fallback when the summary LLM fails/returns empty so a user session never deadlocks. */
@@ -166,14 +198,17 @@ const COMPACTION_INSTRUCTIONS = [
   'Return only the concise memory summary.'
 ].join('\n')
 
-function createResilientCompactor(model: CompletionModel): MemoryCompactor {
+function createResilientCompactor(
+  model: CompletionModel,
+  opts: { maxTokens: number; providerOptions?: Record<string, string>; retries: RetryOptions }
+): MemoryCompactor {
   const base = createSummaryMemoryCompactor({
     model,
     instructions: COMPACTION_INSTRUCTIONS,
-    maxTokens: MAX_OUTPUT_TOKENS,
+    maxTokens: opts.maxTokens,
     temperature: 0,
-    providerOptions: { reasoning_effort: 'low' },
-    retries: RETRY_POLICY
+    ...(opts.providerOptions ? { providerOptions: opts.providerOptions } : {}),
+    retries: opts.retries
   })
   return async (input) => {
     try {
@@ -187,31 +222,42 @@ function createResilientCompactor(model: CompletionModel): MemoryCompactor {
 
 export function createMemoryAgent(options: CreateAgentOptions): Agent {
   const { store, embed, model, memory, scheduleReminder, trustedChatId, trustedTelegramUserId, attachment, judgeModel, mcpServers, observability } = options
+  const maxOutputTokens = resolveMaxOutputTokens(options.maxOutputTokens)
+  const mainProviderOptions = reasoningProviderOptions(options.reasoningEffort, DEFAULT_REASONING_EFFORT)
+  const compactionProviderOptions = reasoningProviderOptions(
+    options.compactionReasoningEffort,
+    DEFAULT_COMPACTION_REASONING_EFFORT
+  )
+  const retryPolicy = createRetryPolicy(maxOutputTokens)
   const compactionConfig = options.compaction === false ? undefined : (options.compaction ?? {})
   // Compaction needs both the policy and the store capability (revision +
   // atomic prefix replacement, implemented by ConversationMemoryStore).
   const compaction = memory?.compaction && compactionConfig !== undefined
     ? {
       trigger: { afterTokens: compactionConfig.afterTokens ?? DEFAULT_COMPACTION_TOKENS },
-      retention: { recentTurns: compactionConfig.recentTurns ?? 3 },
-      compactor: createResilientCompactor(model),
+      retention: { recentTurns: compactionConfig.recentTurns ?? DEFAULT_COMPACTION_RECENT_TURNS },
+      compactor: createResilientCompactor(model, {
+        maxTokens: maxOutputTokens,
+        providerOptions: compactionProviderOptions,
+        retries: retryPolicy
+      }),
       conflictRetries: { maxAttempts: 3 }
     }
     : undefined
-  return new Agent({
+  const agent = new Agent({
     id: options.id ?? 'second-brain-assistant',
     model,
     instructions: BASE_INSTRUCTIONS,
     temperature: 0.2,
-    maxTokens: MAX_OUTPUT_TOKENS,
-    providerOptions: { reasoning_effort: 'low' },
+    maxTokens: maxOutputTokens,
+    ...(mainProviderOptions ? { providerOptions: mainProviderOptions } : {}),
     maxTurns: 6,
     // Retry transient model-call failures (408/429, ECONNRESET, UND_ERR_*,
     // provider hiccups — see docs/bugs/0001). Without this the first message
     // after a cold start often fails and the user sees an error reply.
-    retries: RETRY_POLICY,
+    retries: retryPolicy,
     guardrails: createMemoryGuardrailPolicy(judgeModel),
-    ...(memory ? { memory: { store: memory, ...(compaction ? { compaction } : {}) } } : {}),
+    ...(memory ? { memory: { store: memory, savePolicy: 'turn', ...(compaction ? { compaction } : {}) } } : {}),
     ...(observability ? { observability } : {}),
     ...(mcpServers ? { mcpServers: [...mcpServers] } : {}),
     tools: mcpServers
@@ -225,6 +271,8 @@ export function createMemoryAgent(options: CreateAgentOptions): Agent {
         createSetReminderTool({ store, embed, scheduleReminder }, trustedChatId ?? '', trustedTelegramUserId)
       ]
   }) as Agent
+  agentMaxOutputTokens.set(agent, maxOutputTokens)
+  return agent
 }
 
 export type RunAgentResult =
@@ -264,7 +312,8 @@ export async function runAgent(
     `Resolve relative times ("besok", "nanti malam") against this. Use ISO 8601 with offset for reminders.`
   ].join('\n')
 
-  const result = await attempt(agent, `${contextHeader}\n\nUser: ${input.message}`, input)
+  const maxOutputTokens = agentMaxOutputTokens.get(agent) ?? DEFAULT_MAX_OUTPUT_TOKENS
+  const result = await attempt(agent, `${contextHeader}\n\nUser: ${input.message}`, input, maxOutputTokens)
   if (result.ok || result.kind !== 'error' || !looksTransient(result.message)) return result
 
   // One extra attempt for transient failures the Agent-level retries miss —
@@ -273,7 +322,7 @@ export async function runAgent(
   // total worst-case delay stays a few seconds.
   console.log(`[agent] transient error, retrying once: ${result.message}`)
   await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
-  return attempt(agent, `${contextHeader}\n\nUser: ${input.message}`, input)
+  return attempt(agent, `${contextHeader}\n\nUser: ${input.message}`, input, maxOutputTokens)
 }
 
 /** Extra delay before runAgent's single transient retry. */
@@ -343,7 +392,7 @@ function findProviderOutputError(err: unknown): { kind?: string; outputTokens?: 
   return null
 }
 
-function isTruncatedToolCallError(err: unknown, maxOutputTokens = MAX_OUTPUT_TOKENS): boolean {
+function isTruncatedToolCallError(err: unknown, maxOutputTokens = DEFAULT_MAX_OUTPUT_TOKENS): boolean {
   const providerOutput = findProviderOutputError(err)
   if (!providerOutput) return false
   if (providerOutput.kind === 'truncated-tool-call') return true
@@ -360,7 +409,12 @@ function isTruncatedToolCallError(err: unknown, maxOutputTokens = MAX_OUTPUT_TOK
   return false
 }
 
-async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Promise<RunAgentResult> {
+async function attempt(
+  agent: Agent,
+  prompt: string,
+  input: RunAgentInput,
+  maxOutputTokens: number
+): Promise<RunAgentResult> {
   try {
     const response = await agent.generate({
       prompt,
@@ -374,11 +428,30 @@ async function attempt(agent: Agent, prompt: string, input: RunAgentInput): Prom
       return { ok: false, kind: 'error', message: `Agent outcome: ${response.type}` }
     }
     if (!response.text.trim()) {
+      const finishReason = response.finishReason
+      const providerFinishReason = response.providerFinishReason
+      const outputTokens = response.usage?.outputTokens
+      const rawReasoningTokens = response.usage?.details?.output_reasoning_tokens
+      const reasoningTokens = typeof rawReasoningTokens === 'number' ? rawReasoningTokens : undefined
+      const traceId = response.trace?.traceId
+      console.warn(
+        `[agent] EMPTY REPLY user=${input.telegramUserId} finish=${finishReason ?? 'unknown'}` +
+        `${providerFinishReason ? `(${providerFinishReason})` : ''}` +
+        ` out=${outputTokens ?? '?'} reasoning=${reasoningTokens ?? '?'}` +
+        `${traceId ? ` trace=${traceId}` : ''}`
+      )
+      const hitOutputLimit =
+        finishReason === 'length' ||
+        providerFinishReason === 'length' ||
+        (typeof outputTokens === 'number' && Number.isFinite(outputTokens) && outputTokens >= maxOutputTokens)
+      if (hitOutputLimit) {
+        return { ok: false, kind: 'too_large', message: OUTPUT_LIMIT_USER_MESSAGE }
+      }
       return { ok: false, kind: 'error', message: 'Model returned empty reply' }
     }
     return { ok: true, reply: response.text }
   } catch (err) {
-    if (isTruncatedToolCallError(err)) {
+    if (isTruncatedToolCallError(err, maxOutputTokens)) {
       console.warn(`[agent] OUTPUT LIMIT truncated-tool-call user=${input.telegramUserId}: ${err instanceof Error ? err.message : err}`)
       return { ok: false, kind: 'too_large', message: OUTPUT_LIMIT_USER_MESSAGE }
     }

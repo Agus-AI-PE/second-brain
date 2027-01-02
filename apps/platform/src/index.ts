@@ -19,7 +19,7 @@ import { PrismaAccessStore } from './access-store.js'
 import { handleTelegramCallback, handleTelegramText } from './handler.js'
 import { createMcpClient, mcpServerCommand } from './mcp.js'
 import { createLoginCode } from './dashboard-login.js'
-import { resolveFallbackModelConfig } from './model-config.js'
+import { resolveAgentRuntimeConfig, resolveFallbackModelConfig } from './model-config.js'
 import { TelegramClient } from './telegram.js'
 import { createAdminAlertNotifier, runAttachmentPipeline, userMessageForAttachmentError } from './attachment-pipeline.js'
 import { deliverReplyWithArchivedFiles } from './recall-media.js'
@@ -68,6 +68,11 @@ if (fallbackConfig) {
   console.log(`[agent] model=${primaryModelId} fallback=${fallbackConfig.modelId} (${fallbackConfig.baseUrl})`)
 }
 
+const agentRuntimeConfig = resolveAgentRuntimeConfig(process.env)
+console.log(
+  `[agent] maxTokens=${agentRuntimeConfig.maxOutputTokens} reasoning=${agentRuntimeConfig.reasoningEffort ?? 'unset'} compactionReasoning=${agentRuntimeConfig.compactionReasoningEffort ?? 'unset'}`
+)
+
 // Cheap fast model as LLM injection judge (runs after regex guardrails).
 const judgeModel = process.env.JUDGE_MODEL
   ? createCompletionModel({ baseUrl: openaiBaseUrl, apiKey: openaiApiKey, modelId: process.env.JUDGE_MODEL })
@@ -104,6 +109,9 @@ async function agentFor(chatId: string, telegramUserId: string, attachment?: Att
     embed: embedText,
     model,
     judgeModel,
+    maxOutputTokens: agentRuntimeConfig.maxOutputTokens,
+    reasoningEffort: agentRuntimeConfig.reasoningEffort,
+    compactionReasoningEffort: agentRuntimeConfig.compactionReasoningEffort,
     memory: new ConversationMemoryStore({ redis, ttlSeconds: 24 * 60 * 60 }),
     trustedChatId: chatId,
     trustedTelegramUserId: telegramUserId,

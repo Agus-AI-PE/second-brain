@@ -113,9 +113,10 @@ export class ConversationMemoryStore implements AnviaMemoryStore {
   }
 
   async append(options: MemoryAppendOptions): Promise<void> {
+    if (isFailedEmptyReplyTurn(options.messages)) return
     const key = this.key(options.scope)
     const existing = await this.load({ scope: options.scope })
-    const merged = [...existing, ...options.messages].slice(-this.max)
+    const merged = sanitizeHistory([...existing, ...options.messages]).slice(-this.max)
     await this.redis.set(key, JSON.stringify(merged))
     await this.redis.expire(key, this.ttl)
     if (typeof this.redis.incr === 'function') {
@@ -140,6 +141,28 @@ type MessagePart = { type: string; toolCallId?: string; callId?: string; text?: 
 
 function contentParts(message: Message): readonly MessagePart[] | undefined {
   return Array.isArray(message.content) ? (message.content as unknown as readonly MessagePart[]) : undefined
+}
+
+function isEmptyAssistantMessage(message: Message): boolean {
+  if (message.role !== 'assistant') return false
+  if (typeof message.content === 'string') return message.content.trim().length === 0
+  const parts = contentParts(message)
+  if (!parts) return true
+  const hasToolCall = parts.some((p) => p.type === 'tool-call')
+  const hasText = parts.some((p) => p.type === 'text' && typeof p.text === 'string' && p.text.trim().length > 0)
+  return !hasToolCall && !hasText
+}
+
+function isFailedEmptyReplyTurn(messages: readonly Message[]): boolean {
+  if (messages.length === 0) return false
+  const last = messages[messages.length - 1]
+  if (!isEmptyAssistantMessage(last)) return false
+  for (let i = 0; i < messages.length - 1; i++) {
+    const m = messages[i]
+    if (m.role === 'tool') return false
+    if (m.role === 'assistant' && !isEmptyAssistantMessage(m)) return false
+  }
+  return true
 }
 
 function sanitizeHistory(messages: Message[]): Message[] {
@@ -172,16 +195,18 @@ function sanitizeHistory(messages: Message[]): Message[] {
       .filter((p) => p.type === 'tool-result' && typeof p.toolCallId === 'string')
       .map((p) => p.toolCallId as string)
   )
-  return kept.flatMap((m) => {
-    const parts = contentParts(m)
-    if (m.role !== 'assistant' || !parts) return [m]
-    const orphan = parts.filter((p) => {
-      const id = p.toolCallId ?? p.callId
-      return p.type === 'tool-call' && typeof id === 'string' && !resultIds.has(id)
+  return kept
+    .flatMap((m) => {
+      const parts = contentParts(m)
+      if (m.role !== 'assistant' || !parts) return [m]
+      const orphan = parts.filter((p) => {
+        const id = p.toolCallId ?? p.callId
+        return p.type === 'tool-call' && typeof id === 'string' && !resultIds.has(id)
+      })
+      if (orphan.length === 0) return [m]
+      const rest = parts.filter((p) => !orphan.includes(p))
+      if (rest.length === 0) return []
+      return [{ ...m, content: rest } as Message]
     })
-    if (orphan.length === 0) return [m]
-    const rest = parts.filter((p) => !orphan.includes(p))
-    if (rest.length === 0) return []
-    return [{ ...m, content: rest } as Message]
-  })
+    .filter((m) => !isEmptyAssistantMessage(m))
 }

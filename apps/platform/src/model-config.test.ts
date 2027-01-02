@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveFallbackModelConfig } from './model-config.js'
+import { resolveAgentRuntimeConfig, resolveFallbackModelConfig } from './model-config.js'
 
 const primary = {
   baseUrl: 'https://gateway.example.com/v1',
@@ -77,5 +77,35 @@ describe('resolveFallbackModelConfig', () => {
     expect(
       resolveFallbackModelConfig({ AGENT_FALLBACK_MODEL: 'gpt-6-luna' }, primary)
     ).toBeNull()
+  })
+})
+
+describe('resolveAgentRuntimeConfig', () => {
+  it('defaults to Option A (4096 tokens, reasoning_effort=none for main and compaction)', () => {
+    expect(resolveAgentRuntimeConfig({})).toEqual({
+      maxOutputTokens: 4096,
+      reasoningEffort: 'none',
+      compactionReasoningEffort: 'none'
+    })
+  })
+
+  it('parses explicit overrides and maps "unset" to null', () => {
+    expect(
+      resolveAgentRuntimeConfig({
+        AGENT_MAX_OUTPUT_TOKENS: '8192',
+        AGENT_REASONING_EFFORT: 'low',
+        COMPACTION_REASONING_EFFORT: 'UNSET'
+      })
+    ).toEqual({
+      maxOutputTokens: 8192,
+      reasoningEffort: 'low',
+      compactionReasoningEffort: null
+    })
+  })
+
+  it('falls back to 4096 on invalid or non-positive AGENT_MAX_OUTPUT_TOKENS', () => {
+    for (const bad of ['', '   ', '0', '-50', '12.5', 'abc']) {
+      expect(resolveAgentRuntimeConfig({ AGENT_MAX_OUTPUT_TOKENS: bad }).maxOutputTokens).toBe(4096)
+    }
   })
 })

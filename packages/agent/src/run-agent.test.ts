@@ -50,7 +50,7 @@ describe('runAgent retry + failure kinds', () => {
     expect(completionSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('returns user-safe too_large result without runAgent extra retry on truncated-tool-call', async () => {
+  it('returns user-safe too_large result without retrying on truncated-tool-call', async () => {
     const err = new CompletionProviderOutputError({
       kind: 'truncated-tool-call',
       finishReason: 'length'
@@ -62,8 +62,99 @@ describe('runAgent retry + failure kinds', () => {
     if (result.ok) return
     expect(result.kind).toBe('too_large')
     expect(result.message).toMatch(/pecah jadi beberapa chat/i)
-    // Agent-level RETRY_POLICY allows maxAttempts=2; runAgent must NOT add a second outer attempt (would be 4).
-    expect(completionSpy).toHaveBeenCalledTimes(2)
+    // shouldRetryModelCall skips deterministic output-limit truncations (no agent or runAgent retry).
+    expect(completionSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips retry and returns too_large on malformed-tool-arguments at output limit, but retries below limit', async () => {
+    const atDefaultLimit = new CompletionProviderOutputError({
+      kind: 'malformed-tool-arguments',
+      finishReason: 'stop',
+      usage: { inputTokens: 100, outputTokens: 4096, totalTokens: 4196, cachedInputTokens: 0, cacheCreationInputTokens: 0 }
+    })
+    const limitedModel = flakyModel(atDefaultLimit, 10)
+    const limitedSpy = vi.spyOn(limitedModel, 'completion')
+    const limitedResult = await runAgent(agentWith(limitedModel), { telegramUserId: '123', chatId: '123', message: 'batch' })
+    expect(limitedResult.ok).toBe(false)
+    if (!limitedResult.ok) expect(limitedResult.kind).toBe('too_large')
+    expect(limitedSpy).toHaveBeenCalledTimes(1)
+
+    const atCustomLimit = new CompletionProviderOutputError({
+      kind: 'malformed-tool-arguments',
+      finishReason: 'stop',
+      usage: { inputTokens: 100, outputTokens: 2048, totalTokens: 2148, cachedInputTokens: 0, cacheCreationInputTokens: 0 }
+    })
+    const customModel = flakyModel(atCustomLimit, 10)
+    const customSpy = vi.spyOn(customModel, 'completion')
+    const customAgent = createMemoryAgent({
+      model: customModel,
+      store: {} as never,
+      embed: async () => [],
+      memory: noopMemory(),
+      maxOutputTokens: 2048
+    })
+    const customResult = await runAgent(customAgent, { telegramUserId: '123', chatId: '123', message: 'batch' })
+    expect(customResult.ok).toBe(false)
+    if (!customResult.ok) expect(customResult.kind).toBe('too_large')
+    expect(customSpy).toHaveBeenCalledTimes(1)
+
+    const belowLimit = new CompletionProviderOutputError({
+      kind: 'malformed-tool-arguments',
+      finishReason: 'stop',
+      usage: { inputTokens: 100, outputTokens: 512, totalTokens: 612, cachedInputTokens: 0, cacheCreationInputTokens: 0 }
+    })
+    const retryModel = flakyModel(belowLimit, 1, 'recovered-from-malformed')
+    const retrySpy = vi.spyOn(retryModel, 'completion')
+    const retryResult = await runAgent(agentWith(retryModel), { telegramUserId: '123', chatId: '123', message: 'batch' })
+    expect(retryResult).toEqual({ ok: true, reply: 'recovered-from-malformed' })
+    expect(retrySpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns too_large without retrying or storing empty turn when reasoning exhausts output limit', async () => {
+    const data: Record<string, string> = {}
+    const memory = new ConversationMemoryStore({
+      redis: {
+        async get(k) { return data[k] ?? null },
+        async set(k, v) { data[k] = v },
+        async expire() {},
+        async del(k) { delete data[k] }
+      }
+    })
+    const exhaustedModel: CompletionModel = {
+      provider: 'mock',
+      modelId: 'mock-1',
+      capabilities: FULL_CAPS,
+      async completion(): Promise<CompletionResponse> {
+        return {
+          choice: [{ type: 'reasoning', text: 'thinking too long...' }],
+          finishReason: 'length',
+          usage: {
+            inputTokens: 500,
+            outputTokens: 4096,
+            totalTokens: 4596,
+            cachedInputTokens: 0,
+            cacheCreationInputTokens: 0,
+            details: { output_reasoning_tokens: 4096 }
+          },
+          rawResponse: null
+        }
+      }
+    } as unknown as CompletionModel
+    const spy = vi.spyOn(exhaustedModel, 'completion')
+    const agent = createMemoryAgent({
+      model: exhaustedModel,
+      store: {} as never,
+      embed: async () => [],
+      memory
+    })
+    const result = await runAgent(agent, { telegramUserId: '77', chatId: '77', message: 'aku mau lihat todo yg aktif' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.kind).toBe('too_large')
+      expect(result.message).toMatch(/pecah jadi beberapa chat/i)
+    }
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(await memory.load({ scope: { sessionId: 'tg:77' } })).toEqual([])
   })
 
   it('does not retry non-transient failures', async () => {
@@ -169,12 +260,37 @@ describe('runAgent retry + failure kinds', () => {
     })
     const result = await runAgent(agent, { telegramUserId: '99', chatId: '99', message: 'Hello' })
     expect(result).toEqual({ ok: true, reply: 'halo balik!' })
-    expect(seenRequests.every((r) => r.providerOptions?.reasoning_effort === 'low')).toBe(true)
+    expect(seenRequests.every((r) => r.providerOptions?.reasoning_effort === 'none')).toBe(true)
+    expect(seenRequests.every((r) => r.maxTokens === 4096)).toBe(true)
     const compactorReq = seenRequests.find((r) => r.instructions?.includes('Summarize the conversation transcript'))
     expect(compactorReq?.instructions).toContain('numbers, prices/amounts, dates/times')
     const compacted = await memory.load({ scope: { sessionId: 'tg:99' } })
     expect(compacted[0]?.role).toBe('system')
     expect(String(compacted[0]?.content)).toContain('Ringkasan otomatis (fallback)')
+  })
+
+  it('omits reasoning_effort providerOptions when reasoningEffort is null', async () => {
+    const seenRequests: CompletionRequest[] = []
+    const model: CompletionModel = {
+      provider: 'mock',
+      modelId: 'mock-1',
+      capabilities: FULL_CAPS,
+      async completion(request: CompletionRequest): Promise<CompletionResponse> {
+        seenRequests.push(request)
+        return { choice: [{ type: 'text', text: 'ok' }], usage, rawResponse: null }
+      }
+    } as unknown as CompletionModel
+    const agent = createMemoryAgent({
+      model,
+      store: {} as never,
+      embed: async () => [],
+      memory: noopMemory(),
+      reasoningEffort: null,
+      compactionReasoningEffort: null
+    })
+    const result = await runAgent(agent, { telegramUserId: '123', chatId: '123', message: 'hi' })
+    expect(result).toEqual({ ok: true, reply: 'ok' })
+    expect(seenRequests[0]?.providerOptions?.reasoning_effort).toBeUndefined()
   })
 })
 

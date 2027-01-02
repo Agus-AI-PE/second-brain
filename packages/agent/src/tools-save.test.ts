@@ -10,7 +10,7 @@ function mockStore(): MemoryStore {
       content: input.content,
       sourceType: input.sourceType,
       sourceUrl: input.sourceUrl,
-      status: 'ACTIVE',
+      status: 'ACTIVE' as const,
       blockerReason: null,
       completedAt: null,
       createdAt: new Date('2026-12-26T15:30:00.000Z')

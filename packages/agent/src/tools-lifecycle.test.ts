@@ -33,7 +33,7 @@ describe('lifecycle tools (update_memory_status / status filters)', () => {
     const tool = createUpdateMemoryStatusTool({ store, embed: async () => [] }, '11111')
     const out = await tool.call({
       telegramUserId: '99999',
-      memoryId: '00000000-0000-0000-0000-000000000010',
+      memoryIds: ['00000000-0000-0000-0000-000000000010'],
       status: 'BLOCKED',
       blockerReason: 'Waiting for legal sign-off'
     })
@@ -45,22 +45,73 @@ describe('lifecycle tools (update_memory_status / status filters)', () => {
       blockerReason: 'Waiting for legal sign-off'
     })
     expect(out).toEqual({
-      updated: true,
-      memory: {
+      updatedCount: 1,
+      updated: [{
         memoryId: '00000000-0000-0000-0000-000000000010',
         status: 'BLOCKED',
         blockerReason: 'Waiting for legal sign-off',
         completedAt: null
-      }
+      }],
+      notFound: []
     })
   })
 
-  it('returns updated=false when updateMemoryStatus returns null (not found or cross-user)', async () => {
+  it('batches, trims, deduplicates memoryIds and reports notFound items', async () => {
+    const store = mockStore()
+    const id1 = '00000000-0000-0000-0000-000000000010'
+    const id2 = '00000000-0000-0000-0000-000000000020'
+    const completedAt = new Date('2027-01-02T04:00:00.000Z')
+    vi.mocked(store.updateMemoryStatus)
+      .mockResolvedValueOnce({
+        id: id1,
+        content: 'Task 1',
+        sourceType: 'text',
+        sourceUrl: null,
+        status: 'DONE',
+        blockerReason: null,
+        completedAt,
+        createdAt: new Date('2026-12-28T00:00:00.000Z')
+      })
+      .mockResolvedValueOnce(null)
+
+    const tool = createUpdateMemoryStatusTool({ store, embed: async () => [] }, '11111')
+    const out = await tool.call({
+      telegramUserId: '99999',
+      memoryIds: [`  ${id1}  `, id1, id2],
+      status: 'DONE'
+    })
+
+    expect(store.updateMemoryStatus).toHaveBeenCalledTimes(2)
+    expect(store.updateMemoryStatus).toHaveBeenNthCalledWith(1, {
+      telegramUserId: '11111',
+      memoryId: id1,
+      status: 'DONE',
+      blockerReason: undefined
+    })
+    expect(store.updateMemoryStatus).toHaveBeenNthCalledWith(2, {
+      telegramUserId: '11111',
+      memoryId: id2,
+      status: 'DONE',
+      blockerReason: undefined
+    })
+    expect(out).toEqual({
+      updatedCount: 1,
+      updated: [{
+        memoryId: id1,
+        status: 'DONE',
+        blockerReason: null,
+        completedAt: completedAt.toISOString()
+      }],
+      notFound: [id2]
+    })
+  })
+
+  it('reports notFound when updateMemoryStatus returns null (not found or cross-user)', async () => {
     const store = mockStore()
     const tool = createUpdateMemoryStatusTool({ store, embed: async () => [] }, '22222')
     const out = await tool.call({
       telegramUserId: '11111',
-      memoryId: '00000000-0000-0000-0000-000000000010',
+      memoryIds: ['00000000-0000-0000-0000-000000000010'],
       status: 'DONE'
     })
     expect(store.updateMemoryStatus).toHaveBeenCalledWith({
@@ -69,7 +120,11 @@ describe('lifecycle tools (update_memory_status / status filters)', () => {
       status: 'DONE',
       blockerReason: undefined
     })
-    expect(out).toEqual({ updated: false, memory: null })
+    expect(out).toEqual({
+      updatedCount: 0,
+      updated: [],
+      notFound: ['00000000-0000-0000-0000-000000000010']
+    })
   })
 
   it('forwards explicit status and includeDone to search_memory and list_memories', async () => {
